@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -514,6 +515,7 @@ def main() -> int:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
+                start_new_session=True,
             )
             wait_for_server(target_url)
 
@@ -522,11 +524,20 @@ def main() -> int:
         return 0
     finally:
         if vite_proc is not None:
-            vite_proc.terminate()
+            try:
+                pgid = os.getpgid(vite_proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 vite_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                vite_proc.kill()
+                try:
+                    pgid = os.getpgid(vite_proc.pid)
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                vite_proc.wait(timeout=2)
         shutil.rmtree(tmp_sandbox, ignore_errors=True)
         shutil.rmtree(tmp_home, ignore_errors=True)
 

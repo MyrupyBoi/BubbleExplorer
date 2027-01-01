@@ -18,6 +18,7 @@
   --accent-rose: #fb7185;
 
   --orbit-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --preview-width: 290px;
   --font-sans: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'Cascadia Code', 'JetBrains Mono', ui-monospace, monospace;
 }
@@ -1589,7 +1590,13 @@ textarea:focus-visible {
   backdrop-filter: blur(14px);
   z-index: 600;
   pointer-events: none;
+  transition: right 180ms var(--orbit-spring);
   animation: toastIn 200ms var(--orbit-spring) both;
+}
+
+.app-shell.has-preview-pane .toast-banner {
+  right: calc(var(--preview-width, 290px) + 18px);
+  max-width: min(420px, calc(100vw - var(--preview-width, 290px) - 36px));
 }
 
 .toast-banner.is-success {
@@ -2940,8 +2947,8 @@ textarea:focus-visible {
 
 /* Preview Pane */
 .preview-pane {
-  width: 290px;
-  min-width: 290px;
+  width: var(--preview-width);
+  min-width: var(--preview-width);
   max-width: 320px;
   display: flex;
   flex-direction: column;
@@ -4167,14 +4174,13 @@ textarea:focus-visible {
 
 /* Responsive behavior for 960x660 / 840x620 viewports */
 @media (max-width: 1040px) {
+  :root {
+    --preview-width: 232px;
+  }
   .quick-access-rail {
     width: 168px;
     min-width: 168px;
     max-width: 168px;
-  }
-  .preview-pane {
-    width: 232px;
-    min-width: 232px;
   }
   .details-col-modified {
     width: 146px;

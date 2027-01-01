@@ -2062,7 +2062,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${settings.showPreviewPane ? ' has-preview-pane' : ''}`}>
       <TooltipProvider />
 
       <TitleBar
