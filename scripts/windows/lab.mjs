@@ -38,34 +38,28 @@ const folder = (name) => {
   fs.writeFileSync(path.join(dir, 'y.txt'), '');
   return dir;
 };
-const real = folder('real');
-spawn('explorer.exe', [real]);
-await sleep(5000);
-console.log('RESULT show with real window', await show(path.join(real, 'y.txt')).done);
-
-const key = 'HKCU\\Software\\Classes\\Directory\\shell\\open\\command';
-execFileSync('reg', ['add', key, '/ve', '/d', 'cmd.exe /c exit', '/f']);
-const runs = [
-  { control: true },
-  { timeoutMs: 3000 },
-  { timeoutMs: 3000, wait: 2500 },
-  { timeoutMs: 15000, wait: 2500 },
-  { timeoutMs: 15000, name: 'a & 100% ü 日本' },
-  { timeoutMs: 15000, hwnd: true },
-  { timeoutMs: 15000, pending: false },
-  { timeoutMs: 15000, wait: 8000 },
-];
-await Promise.all(
-  runs.map(async (run, i) => {
-    const dir = folder(run.name ?? `run${i}`);
-    const began = Date.now();
-    const caller = show(path.join(dir, 'y.txt'), false);
-    caller.done.then(() => console.log('RESULT done', JSON.stringify(run), Date.now() - began));
-    await caller.ready;
-    await sleep(run.wait ?? 700);
-    const answer = run.control ? 'none' : call('shellWindow', { path: fs.realpathSync.native(dir), class: 0, ...run, hwnd: undefined });
-    const [got, waited] = await Promise.all([answer, caller.done]);
-    console.log('RESULT', JSON.stringify(run), 'caller', waited, got.replace(/"qi[^"]*",?/g, ''));
-  })
-);
-execFileSync('reg', ['delete', 'HKCU\\Software\\Classes\\Directory\\shell\\open', '/f']);
+const shell = 'HKCU\\Software\\Classes\\Directory\\shell';
+const log = path.join(root, 'handled.txt');
+const command = `cmd.exe /d /c echo %1>>"${log}"`;
+const handled = (dir) => fs.existsSync(log) && fs.readFileSync(log, 'latin1').toLowerCase().includes(path.basename(dir).toLowerCase());
+async function round(label, runs) {
+  await Promise.all(
+    runs.map(async (run, i) => {
+      const dir = folder(`${label}${i}`);
+      const caller = show(path.join(dir, 'y.txt'), run.children);
+      await caller.ready;
+      await sleep(run.wait ?? 1000);
+      const answer = run.control ? 'none' : call('shellWindow', { path: fs.realpathSync.native(dir), timeoutMs: 15000, ...run });
+      const [got, waited] = await Promise.all([answer, caller.done]);
+      console.log('RESULT', label, JSON.stringify(run), 'handled', handled(dir), 'caller', waited, got);
+    })
+  );
+}
+execFileSync('reg', ['add', `${shell}\\open\\command`, '/ve', '/d', command, '/f']);
+await round('openonly', [{ control: true }]);
+execFileSync('reg', ['add', shell, '/ve', '/d', 'Lab', '/f']);
+execFileSync('reg', ['add', `${shell}\\Lab\\command`, '/ve', '/d', command, '/f']);
+await round('verb', [{ control: true }, { class: 0 }, { class: 1 }, { class: 0, pending: false }, { class: 0, children: true }, { class: 1, children: true }]);
+execFileSync('reg', ['delete', `${shell}\\open`, '/f']);
+await round('verbonly', [{ control: true }]);
+execFileSync('reg', ['delete', shell, '/f']);
