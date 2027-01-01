@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppWindow,
   Archive,
   Clipboard,
   ClipboardPaste,
@@ -42,12 +43,14 @@ import {
   type ItemProperties,
   type KeybindAction,
   type KnownFolderEntry,
+  type LaunchTarget,
   type SortField,
   type UndoRecord,
   type ViewMode,
 } from '../shared/types';
 import { cloneDefaultKeybinds, formatBindingForDisplay } from '../shared/keybinds';
 import { bubbleApi } from './utils/bubbleApi';
+import { listenForLaunchTargets } from './utils/launchTargets';
 import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
 import { useDirectory } from './hooks/useDirectory';
 import { useExplorerTabs } from './hooks/useExplorerTabs';
@@ -159,7 +162,12 @@ function pluralize(count: number, singular: string, plural = `${singular}s`): st
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-export const App: React.FC = () => {
+export interface AppProps {
+  /** Folders this window was opened for. Empty for a normal launch, which starts at "This PC". */
+  launchTargets?: LaunchTarget[];
+}
+
+export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [ides, setIdes] = useState<IdeConfig[]>([]);
@@ -256,15 +264,13 @@ export const App: React.FC = () => {
     let active = true;
     void (async () => {
       try {
-        const [loadedSettings, detectedIdes, folders] = await Promise.all([
+        const [loadedSettings, folders] = await Promise.all([
           bubbleApi.getSettings(),
-          bubbleApi.detectIdes(),
           bubbleApi.getKnownFolders().catch(() => [] as KnownFolderEntry[]),
         ]);
         if (!active) return;
         setSettings(loadedSettings);
         settingsRef.current = loadedSettings;
-        setIdes(detectedIdes);
         setKnownFolders(folders);
       } catch (err) {
         if (active) {
@@ -273,6 +279,8 @@ export const App: React.FC = () => {
       } finally {
         if (active) setSettingsLoaded(true);
       }
+      // Probing for IDEs touches many paths, so it must not hold up the first paint.
+      if (active) void scanIdes();
     })();
     return () => {
       active = false;
@@ -280,9 +288,18 @@ export const App: React.FC = () => {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [showToast]);
+  }, [scanIdes, showToast]);
 
-  const explorerTabs = useExplorerTabs(settings.defaultViewMode);
+  useEffect(
+    () =>
+      bubbleApi.onSettingsChanged((next) => {
+        setSettings(next);
+        settingsRef.current = next;
+      }),
+    []
+  );
+
+  const explorerTabs = useExplorerTabs(settings.defaultViewMode, launchTargets);
   const viewMode = explorerTabs.activeViewMode;
 
   const pushUndo = useCallback((label: string, record: UndoRecord | undefined) => {
@@ -321,6 +338,7 @@ export const App: React.FC = () => {
     showHidden: settings.showHidden,
     sortBy: settings.sortBy,
     sortDirection: settings.sortDirection,
+    initialTarget: launchTargets[launchTargets.length - 1],
     onListingLoaded,
   });
 
@@ -509,6 +527,7 @@ export const App: React.FC = () => {
       explorerTabs.selectTab(tabId);
       void directory.loadPath(target.path, {
         direction: 'none',
+        focusPath: target.pendingFocus,
         clearFilter: true,
         clearSelection: true,
       });
@@ -529,6 +548,34 @@ export const App: React.FC = () => {
     },
     [directory, explorerTabs]
   );
+
+  /** Folders opened from Windows while this window is running: one new tab each. */
+  const handleLaunchTargets = useCallback(
+    (targets: LaunchTarget[]) => {
+      const last = targets[targets.length - 1];
+      if (!last) return;
+      // Win+E while already at "This PC" only needs to bring the window forward.
+      if (targets.length === 1 && last.path === THIS_PC_PATH && directory.currentPath === THIS_PC_PATH) {
+        return;
+      }
+      setIsEditingAddress(false);
+      setAddressError(null);
+      for (const target of targets) {
+        explorerTabs.openNewTab(target.path, undefined, target.focusPath);
+      }
+      void directory.loadPath(last.path, {
+        direction: 'in',
+        focusPath: last.focusPath,
+        clearFilter: true,
+        clearSelection: true,
+      });
+    },
+    [directory, explorerTabs]
+  );
+
+  const handleLaunchTargetsRef = useRef(handleLaunchTargets);
+  handleLaunchTargetsRef.current = handleLaunchTargets;
+  useEffect(() => listenForLaunchTargets((targets) => handleLaunchTargetsRef.current(targets)), []);
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
@@ -623,6 +670,8 @@ export const App: React.FC = () => {
       const res = await bubbleApi.openFile(item.path);
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not open file.');
+      } else if (res.navigateTo) {
+        navigateAndRecord(res.navigateTo, 'in');
       }
     },
     [navigateAndRecord, showToast]
@@ -1304,6 +1353,13 @@ export const App: React.FC = () => {
               },
               {
                 type: 'item' as const,
+                id: 'open-new-window',
+                label: 'Open in New Window',
+                icon: <AppWindow size={14} />,
+                onSelect: () => void bubbleApi.openNewWindow(item.path),
+              },
+              {
+                type: 'item' as const,
                 id: 'open-ide',
                 label: `Open in ${activeIde?.name ?? 'IDE'}`,
                 icon: <Code2 size={14} />,
@@ -1752,7 +1808,7 @@ export const App: React.FC = () => {
     ]
   );
 
-  // Unified Keybind Action Dispatcher (all 43 actions)
+  // Unified Keybind Action Dispatcher (all 44 actions)
   const handleAction = useCallback(
     (action: KeybindAction) => {
       switch (action) {
@@ -1826,6 +1882,9 @@ export const App: React.FC = () => {
           break;
         case 'newTab':
           handleOpenNewTab(THIS_PC_PATH, 'This PC');
+          break;
+        case 'newWindow':
+          void bubbleApi.openNewWindow(directory.currentPath);
           break;
         case 'closeTab':
           handleCloseTab(explorerTabs.activeTabId);

@@ -21,6 +21,7 @@ interface ElectronShellLike {
   openPath: (targetPath: string) => Promise<string>;
   showItemInFolder: (targetPath: string) => void;
   trashItem: (targetPath: string) => Promise<void>;
+  readShortcutLink?: (shortcutPath: string) => { target: string };
 }
 
 interface ElectronClipboardLike {
@@ -140,13 +141,14 @@ export function getKnownPath(name: KnownPathName): string | null {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-function spawnDetachedQuiet(command: string, args: string[]): Promise<string> {
+function spawnDetachedQuiet(command: string, args: string[], verbatim = false): Promise<string> {
   return new Promise((resolve) => {
     try {
       const child = spawn(command, args, {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        windowsVerbatimArguments: verbatim,
       });
       let settled = false;
       child.once('error', (err) => {
@@ -195,19 +197,42 @@ export async function openPath(targetPath: string): Promise<string> {
 }
 
 /**
+ * Starts File Explorer itself. `openPath` and Electron's `showItemInFolder` go through the default
+ * file manager, which is BubbleExplorer once the user has made it the default.
+ * `"` can't appear in a Windows path, so quoting the target is always safe.
+ */
+export function openInFileExplorer(target: string, select = false): Promise<string> {
+  const explorer = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
+  return spawnDetachedQuiet(explorer, [`${select ? '/select,' : ''}"${target}"`], true);
+}
+
+/** The folder a `.lnk` shortcut points to, or `null` for other files and broken shortcuts. */
+export async function readFolderShortcut(filePath: string): Promise<string | null> {
+  if (process.platform !== 'win32' || path.extname(filePath).toLowerCase() !== '.lnk') return null;
+  try {
+    const target = getElectronMain()?.shell?.readShortcutLink?.(filePath).target;
+    return target && (await fsp.stat(target)).isDirectory() ? path.resolve(target) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Reveals an item inside the native OS file manager without throwing in Node environments.
  */
 export function showItemInFolder(targetPath: string): void {
   const resolved = path.resolve(targetPath);
+  if (process.platform === 'win32') {
+    void openInFileExplorer(resolved, true);
+    return;
+  }
   const electron = getElectronMain();
   if (electron?.shell && typeof electron.shell.showItemInFolder === 'function') {
     electron.shell.showItemInFolder(resolved);
     return;
   }
 
-  if (process.platform === 'win32') {
-    void spawnDetachedQuiet('explorer.exe', [`/select,${resolved}`]);
-  } else if (process.platform === 'darwin') {
+  if (process.platform === 'darwin') {
     void spawnDetachedQuiet('open', ['-R', resolved]);
   } else {
     void spawnDetachedQuiet('xdg-open', [path.dirname(resolved)]);

@@ -1399,6 +1399,29 @@ textarea:focus-visible {
   color: var(--accent-violet);
 }
 
+.settings-note {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.settings-note strong {
+  color: var(--text-primary);
+}
+
+.settings-note ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.conflict-banner .ghost-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 /* Keybinds */
 .conflict-banner {
   display: flex;

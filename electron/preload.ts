@@ -9,6 +9,14 @@ import type {
   UndoRecord,
 } from '../shared/types';
 
+function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: IpcRendererEvent, payload: T): void => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
 const api: BubbleApi = {
   listDirectory: (targetPath: string, options: ListDirectoryOptions) =>
     ipcRenderer.invoke('fs:list', targetPath, options),
@@ -61,15 +69,13 @@ const api: BubbleApi = {
   openRecycleBin: () => ipcRenderer.invoke('shell:openRecycleBin'),
   writeClipboardText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
   watchDirectory: (targetPath: string) => ipcRenderer.invoke('fs:watch', targetPath),
-  onDirectoryChanged: (callback: (changedPath: string) => void) => {
-    const listener = (_event: IpcRendererEvent, changedPath: string) => {
-      callback(changedPath);
-    };
-    ipcRenderer.on('fs:changed', listener);
-    return () => {
-      ipcRenderer.removeListener('fs:changed', listener);
-    };
-  },
+  onDirectoryChanged: (callback) => subscribe('fs:changed', callback),
+  claimLaunchTargets: () => ipcRenderer.invoke('app:claimLaunchTargets'),
+  onOpenTargets: (callback) => subscribe('app:openTargets', callback),
+  openNewWindow: (targetPath?: string) => ipcRenderer.invoke('window:new', targetPath),
+  onSettingsChanged: (callback) => subscribe('settings:changed', callback),
+  getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
+  setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
 };
 
 contextBridge.exposeInMainWorld('bubbleApi', api);

@@ -14,8 +14,16 @@ import {
   type ItemProperties,
   type KnownFolderEntry,
   type ListDirectoryOptions,
+  type OpenFileResult,
 } from '../shared/types';
-import { getKnownPath, openPath, showItemInFolder, type KnownPathName } from './platformShell';
+import {
+  getKnownPath,
+  openInFileExplorer,
+  openPath,
+  readFolderShortcut,
+  showItemInFolder,
+  type KnownPathName,
+} from './platformShell';
 
 export const RECYCLE_BIN_PATH = '__RECYCLE_BIN__';
 
@@ -264,6 +272,13 @@ function getFriendlyFsError(err: unknown): string {
   return err instanceof Error ? err.message : 'Unable to read this location.';
 }
 
+function isDirectory(targetPath: string): Promise<boolean> {
+  return fs.stat(targetPath).then(
+    (stat) => stat.isDirectory(),
+    () => false
+  );
+}
+
 function extractCreatedMs(stat: { birthtimeMs: number; ctimeMs: number }): number {
   return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs;
 }
@@ -414,11 +429,16 @@ export async function listDirectory(
   }
 }
 
-export async function openFileDefault(filePath: string): Promise<ActionResult> {
+/** Opens a file. Folders, and shortcuts to folders, come back in `navigateTo` instead. */
+export async function openFileDefault(filePath: string): Promise<OpenFileResult> {
   if (!filePath || filePath === THIS_PC_PATH) {
     return { ok: false, error: 'Cannot open "This PC" as a file.' };
   }
-  const errorMessage = await openPath(path.resolve(filePath));
+  const resolved = path.resolve(filePath);
+  const folder = (await isDirectory(resolved)) ? resolved : await readFolderShortcut(resolved);
+  // Windows would hand a folder to the default file manager, which may be this app.
+  if (folder) return { ok: true, navigateTo: folder };
+  const errorMessage = await openPath(resolved);
   if (errorMessage) {
     return { ok: false, error: errorMessage };
   }
@@ -431,7 +451,8 @@ export async function revealInExplorer(targetPath: string): Promise<ActionResult
   }
   const resolved = path.resolve(targetPath);
   if (isDriveRoot(resolved)) {
-    const err = await openPath(resolved);
+    const err =
+      process.platform === 'win32' ? await openInFileExplorer(resolved) : await openPath(resolved);
     return err ? { ok: false, error: err } : { ok: true };
   }
   showItemInFolder(resolved);

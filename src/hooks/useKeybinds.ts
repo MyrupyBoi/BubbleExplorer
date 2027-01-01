@@ -45,6 +45,7 @@ const ORDERED_ACTIONS: KeybindAction[] = [
   'navHistoryForward',
   'focusAddressBar',
   'refreshDir',
+  'newWindow',
   'newTab',
   'closeTab',
   'newFile',

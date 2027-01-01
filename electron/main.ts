@@ -1,14 +1,17 @@
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import type {
-  AppSettings,
-  ConflictPolicy,
-  ConflictResolutions,
-  ListDirectoryOptions,
-  SearchQueryOptions,
-  UndoRecord,
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import {
+  THIS_PC_PATH,
+  type AppSettings,
+  type ConflictPolicy,
+  type ConflictResolutions,
+  type LaunchTarget,
+  type ListDirectoryOptions,
+  type SearchQueryOptions,
+  type UndoRecord,
 } from '../shared/types';
 import { compressToZip, extractZip, listZipEntries } from './archiveService';
+import { FileManagerService, hasBackup } from './fileManagerService';
 import {
   copyItems,
   createFile,
@@ -34,15 +37,34 @@ import {
   setReadOnly,
 } from './fsService';
 import { detectInstalledIdes, launchIde, openTerminal, openWithDialog } from './ideService';
+import {
+  LaunchQueue,
+  RESTORE_SWITCH,
+  parseLaunchPaths,
+  resolveLaunchTarget,
+} from './launchArgs';
 import { getUserDataPath, writeClipboardText } from './platformShell';
 import { disposeStaleBackups } from './replacedBackups';
 import { searchDirectory } from './searchService';
-import { createDefaultSettings, loadSettings, saveSettings } from './settingsStore';
+import {
+  createDefaultSettings,
+  loadSettings,
+  migrateSettingsFile,
+  saveSettings,
+} from './settingsStore';
 
-let mainWindow: BrowserWindow | null = null;
+interface ExplorerWindow {
+  win: BrowserWindow;
+  watcher: DirectoryWatcher;
+  launches: LaunchQueue;
+}
+
+const APP_ID = 'com.myrupyboi.bubbleexplorer';
+/** Every open window, keyed by its `webContents.id`. */
+const windows = new Map<number, ExplorerWindow>();
+let lastFocusedId: number | null = null;
 let currentSettings: AppSettings = createDefaultSettings();
 let settingsFilePath = '';
-const directoryWatcher = new DirectoryWatcher(250);
 
 function getSettingsPath(): string {
   if (!settingsFilePath) {
@@ -51,14 +73,53 @@ function getSettingsPath(): string {
   return settingsFilePath;
 }
 
-function createWindow(): void {
-  mainWindow = new BrowserWindow({
+/**
+ * Fixes the settings folder to `BubbleExplorer`, so a rename of the package can never lose it, and
+ * brings over settings from the folder that builds before 1.1 used.
+ */
+function pinUserDataFolder(): void {
+  const override = process.env.BUBBLEEXPLORER_USER_DATA;
+  const appData = app.getPath('appData');
+  const folder = process.env.VITE_DEV_SERVER_URL ? 'BubbleExplorer-dev' : 'BubbleExplorer';
+  const target = override ? path.resolve(override) : path.join(appData, folder);
+  app.setPath('userData', target);
+  if (!override) migrateSettingsFile(path.join(appData, 'bubble-explorer'), target);
+}
+
+/** A development build has no stable path, so registering it would leave folders broken later. */
+function isFileManagerSupported(): boolean {
+  return process.platform === 'win32' && app.isPackaged;
+}
+
+function createFileManagerService(): FileManagerService {
+  return new FileManagerService(process.execPath, app.getPath('userData'));
+}
+
+/** Runs for the uninstaller: restores Windows without opening a window. */
+async function restoreFileManagerAndExit(): Promise<void> {
+  if (!isFileManagerSupported()) return app.exit(0);
+  const service = createFileManagerService();
+  const { state } = await service.status();
+  const result = state === 'off' && !hasBackup(app.getPath('userData')) ? { ok: true } : await service.disable();
+  app.exit(result.ok ? 0 : 1);
+}
+
+function windowFor(event: IpcMainInvokeEvent): ExplorerWindow | undefined {
+  return windows.get(event.sender.id);
+}
+
+function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
+  const anchor = lastFocusedId === null ? undefined : windows.get(lastFocusedId)?.win;
+  const [x, y] = anchor && !anchor.isMaximized() ? anchor.getPosition() : [];
+  const win = new BrowserWindow({
     width: 1220,
     height: 800,
+    ...(x !== undefined && y !== undefined ? { x: x + 28, y: y + 28 } : {}),
     minWidth: 840,
     minHeight: 620,
     show: false,
     backgroundColor: '#000000',
+    ...(app.isPackaged ? {} : { icon: path.join(__dirname, '../../build/icon.png') }),
     titleBarStyle: process.platform === 'win32' ? 'hidden' : 'default',
     titleBarOverlay:
       process.platform === 'win32'
@@ -73,23 +134,74 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // The spell checker downloads dictionaries from the internet.
+      spellcheck: false,
     },
   });
+  const id = win.webContents.id;
+  const entry: ExplorerWindow = {
+    win,
+    watcher: new DirectoryWatcher(250),
+    launches: new LaunchQueue((incoming) => win.webContents.send('app:openTargets', incoming)),
+  };
+  entry.launches.push(targets);
+  windows.set(id, entry);
+  lastFocusedId = id;
 
-  mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+  win.once('ready-to-show', () => win.show());
+  win.on('focus', () => {
+    lastFocusedId = id;
   });
-
-  mainWindow.on('closed', () => {
-    directoryWatcher.dispose();
-    mainWindow = null;
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) entry.launches.reset();
+  });
+  win.on('closed', () => {
+    entry.watcher.dispose();
+    windows.delete(id);
+    if (lastFocusedId === id) lastFocusedId = [...windows.keys()].pop() ?? null;
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
-    void mainWindow.loadURL(devServerUrl);
+    void win.loadURL(devServerUrl);
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
+    void win.loadFile(path.join(__dirname, '../../dist/index.html'));
+  }
+  return entry;
+}
+
+/** Opens each path in a new tab of the window used last, or in a new window if there is none. */
+async function openLaunchPaths(paths: string[]): Promise<void> {
+  // Win+E and the Start menu pass no path: show "This PC".
+  const targets: LaunchTarget[] =
+    paths.length > 0 ? await Promise.all(paths.map(resolveLaunchTarget)) : [{ path: THIS_PC_PATH }];
+  const entry = lastFocusedId === null ? undefined : windows.get(lastFocusedId);
+  if (!entry) {
+    createWindow(targets);
+    return;
+  }
+  entry.launches.push(targets);
+  if (entry.win.isMinimized()) entry.win.restore();
+  entry.win.show();
+  entry.win.focus();
+}
+
+function applySettings(next: AppSettings, sender?: number): AppSettings {
+  currentSettings = saveSettings(getSettingsPath(), next);
+  // Each window saves the whole object, so the others need it or they would write back old values.
+  for (const [id, { win }] of windows) {
+    if (id !== sender) win.webContents.send('settings:changed', currentSettings);
+  }
+  return currentSettings;
+}
+
+/** On first launch, picks an installed IDE if VS Code is missing. Runs after the window is up. */
+async function chooseFirstIde(): Promise<void> {
+  const detected = await detectInstalledIdes(currentSettings.customIdes);
+  const selected = detected.find((ide) => ide.id === currentSettings.selectedIdeId);
+  const first = detected.find((ide) => ide.detected);
+  if (!selected?.detected && first) {
+    applySettings({ ...currentSettings, selectedIdeId: first.id });
   }
 }
 
@@ -113,8 +225,8 @@ function registerIpcHandlers(): void {
     return launchIde(chosen, targetPath);
   });
 
-  ipcMain.handle('ide:pickExecutable', async () => {
-    const win = mainWindow ?? BrowserWindow.getFocusedWindow();
+  ipcMain.handle('ide:pickExecutable', async (event) => {
+    const win = windowFor(event)?.win;
     const filters =
       process.platform === 'win32'
         ? [
@@ -143,19 +255,37 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('settings:get', () => currentSettings);
 
-  ipcMain.handle('settings:save', (_event, nextSettings: AppSettings) => {
-    currentSettings = saveSettings(getSettingsPath(), nextSettings);
-    return currentSettings;
+  ipcMain.handle('settings:save', (event, nextSettings: AppSettings) =>
+    applySettings(nextSettings, event.sender.id)
+  );
+
+  ipcMain.handle('settings:reset', (event) =>
+    applySettings(createDefaultSettings(), event.sender.id)
+  );
+
+  ipcMain.handle('window:minimize', (event) => {
+    windowFor(event)?.win.minimize();
   });
 
-  ipcMain.handle('settings:reset', () => {
-    currentSettings = saveSettings(getSettingsPath(), createDefaultSettings());
-    return currentSettings;
+  ipcMain.handle('window:new', (_event, targetPath?: string) => {
+    createWindow(targetPath && targetPath !== THIS_PC_PATH ? [{ path: targetPath }] : []);
   });
 
-  ipcMain.handle('window:minimize', () => {
-    mainWindow?.minimize();
+  ipcMain.handle('fileManager:status', () =>
+    isFileManagerSupported()
+      ? createFileManagerService().status()
+      : { supported: false, state: 'off' }
+  );
+
+  ipcMain.handle('fileManager:set', (_event, enabled: boolean) => {
+    if (!isFileManagerSupported()) {
+      return { ok: false, error: 'This setting needs the installed Windows app.' };
+    }
+    const service = createFileManagerService();
+    return enabled ? service.enable() : service.disable();
   });
+
+  ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 
   ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
 
@@ -247,56 +377,48 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('fs:watch', (_event, targetPath: string) => {
-    directoryWatcher.watch(targetPath, (changedPath) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('fs:changed', changedPath);
-      }
+  ipcMain.handle('fs:watch', (event, targetPath: string) => {
+    windowFor(event)?.watcher.watch(targetPath, (changedPath) => {
+      if (!event.sender.isDestroyed()) event.sender.send('fs:changed', changedPath);
     });
   });
 }
 
-app.whenReady().then(async () => {
+async function start(): Promise<void> {
+  app.setAppUserModelId(APP_ID);
+  await app.whenReady();
   const loaded = loadSettings(getSettingsPath());
   currentSettings = loaded.settings;
-
-  // On first launch, auto-select the first detected IDE if VS Code isn't installed
-  if (!loaded.existed) {
-    try {
-      const detected = await detectInstalledIdes(currentSettings.customIdes);
-      const selected = detected.find((ide) => ide.id === currentSettings.selectedIdeId);
-      if (!selected?.detected) {
-        const firstDetected = detected.find((ide) => ide.detected);
-        if (firstDetected) {
-          currentSettings = saveSettings(getSettingsPath(), {
-            ...currentSettings,
-            selectedIdeId: firstDetected.id,
-          });
-        }
-      }
-    } catch {
-      // Keep default fallback
-    }
-  }
-
-  await disposeStaleBackups().catch(() => {});
   registerIpcHandlers();
-  createWindow();
+
+  const paths = parseLaunchPaths(process.argv, process.cwd(), app.isPackaged);
+  createWindow(await Promise.all(paths.map(resolveLaunchTarget)));
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    if (windows.size === 0) createWindow();
   });
-});
-
-app.on('before-quit', () => {
-  directoryWatcher.dispose();
-});
+  void disposeStaleBackups().catch(() => {});
+  if (!loaded.existed) void chooseFirstIde().catch(() => {});
+}
 
 app.on('window-all-closed', () => {
-  directoryWatcher.dispose();
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
+
+pinUserDataFolder();
+
+// Chromium adds to and reorders the argv it forwards, so the original goes along separately.
+const launchInfo = { argv: process.argv, cwd: process.cwd() };
+if (process.argv.includes(RESTORE_SWITCH)) {
+  void restoreFileManagerAndExit();
+} else if (!app.requestSingleInstanceLock(launchInfo)) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    const { argv, cwd } = additionalData as typeof launchInfo;
+    void app.whenReady().then(() => openLaunchPaths(parseLaunchPaths(argv, cwd, app.isPackaged)));
+  });
+  void start();
+}

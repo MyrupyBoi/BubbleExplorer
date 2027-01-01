@@ -8,6 +8,10 @@ import type {
   UndoRecord,
 } from '../../shared/types';
 
+/** Methods that push events instead of answering a request. They do nothing in a browser. */
+type EventMethod = 'onDirectoryChanged' | 'onOpenTargets' | 'onSettingsChanged';
+type InvokeMethod = Exclude<keyof BubbleApi, EventMethod>;
+
 function getElectronApi(): BubbleApi | undefined {
   if (typeof window === 'undefined') {
     return undefined;
@@ -30,7 +34,7 @@ function trimTrailingUndefined(args: unknown[]): unknown[] {
 }
 
 async function callDevApi<T>(
-  method: Exclude<keyof BubbleApi, 'onDirectoryChanged'>,
+  method: InvokeMethod,
   rawArgs: unknown[]
 ): Promise<T> {
   const args = trimTrailingUndefined(rawArgs);
@@ -64,7 +68,7 @@ async function callDevApi<T>(
   return JSON.parse(text) as T;
 }
 
-function invoke<K extends Exclude<keyof BubbleApi, 'onDirectoryChanged'>>(
+function invoke<K extends InvokeMethod>(
   method: K,
   ...args: Parameters<BubbleApi[K]>
 ): ReturnType<BubbleApi[K]> {
@@ -74,6 +78,16 @@ function invoke<K extends Exclude<keyof BubbleApi, 'onDirectoryChanged'>>(
     return fn(...args);
   }
   return callDevApi(method, args) as ReturnType<BubbleApi[K]>;
+}
+
+function subscribe<K extends EventMethod>(
+  method: K,
+  callback: Parameters<BubbleApi[K]>[0]
+): () => void {
+  const subscribeTo = getElectronApi()?.[method] as
+    | ((cb: Parameters<BubbleApi[K]>[0]) => () => void)
+    | undefined;
+  return subscribeTo ? subscribeTo(callback) : () => {};
 }
 
 /**
@@ -128,12 +142,11 @@ export const bubbleApi: BubbleApi = {
   openRecycleBin: () => invoke('openRecycleBin'),
   writeClipboardText: (text: string) => invoke('writeClipboardText', text),
   watchDirectory: (targetPath: string) => invoke('watchDirectory', targetPath),
-  onDirectoryChanged: (callback: (changedPath: string) => void) => {
-    const electronApi = getElectronApi();
-    if (electronApi) {
-      return electronApi.onDirectoryChanged(callback);
-    }
-    // In browser dev mode, avoid opening unsupported SSE connections that log 404 console errors.
-    return () => {};
-  },
+  onDirectoryChanged: (callback) => subscribe('onDirectoryChanged', callback),
+  claimLaunchTargets: () => invoke('claimLaunchTargets'),
+  onOpenTargets: (callback) => subscribe('onOpenTargets', callback),
+  openNewWindow: (targetPath?: string) => invoke('openNewWindow', targetPath),
+  onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
+  getFileManagerStatus: () => invoke('getFileManagerStatus'),
+  setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
 };

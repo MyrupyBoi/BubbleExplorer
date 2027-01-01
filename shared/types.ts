@@ -40,6 +40,12 @@ export interface DirectoryListing {
   error?: string;
 }
 
+/** A folder to show in its own tab, optionally with one item focused. */
+export interface LaunchTarget {
+  path: string;
+  focusPath?: string;
+}
+
 export type ViewMode = 'orbit' | 'details' | 'grid';
 export type SortField = 'name' | 'modified' | 'size' | 'type';
 export type SortDirection = 'asc' | 'desc';
@@ -63,6 +69,7 @@ export type KeybindAction =
   | 'focusAddressBar'
   | 'refreshDir'
   | 'newTab'
+  | 'newWindow'
   | 'closeTab'
   | 'nextTab'
   | 'prevTab'
@@ -140,6 +147,19 @@ export interface AppSettings {
 
 export interface ActionResult {
   ok: boolean;
+  error?: string;
+}
+
+export interface OpenFileResult extends ActionResult {
+  /** Set instead of opening anything when the item is a folder or a shortcut to one. */
+  navigateTo?: string;
+}
+
+export interface FileManagerStatus {
+  /** False outside Windows and in development builds, which have no stable path to register. */
+  supported: boolean;
+  /** Read from the registry, never from a saved setting. */
+  state: 'on' | 'off' | 'needsRepair';
   error?: string;
 }
 
@@ -275,7 +295,7 @@ export interface SearchResult {
 
 export interface BubbleApi {
   listDirectory: (targetPath: string, options: ListDirectoryOptions) => Promise<DirectoryListing>;
-  openFile: (filePath: string) => Promise<ActionResult>;
+  openFile: (filePath: string) => Promise<OpenFileResult>;
   revealInExplorer: (targetPath: string) => Promise<ActionResult>;
   openInIde: (ideId: string, targetPath: string) => Promise<ActionResult>;
   detectIdes: () => Promise<IdeConfig[]>;
@@ -324,4 +344,13 @@ export interface BubbleApi {
   writeClipboardText: (text: string) => Promise<ActionResult>;
   watchDirectory: (targetPath: string) => Promise<void>;
   onDirectoryChanged: (callback: (changedPath: string) => void) => () => void;
+  /** Returns what this window was opened for. Later launches arrive through `onOpenTargets`. */
+  claimLaunchTargets: () => Promise<LaunchTarget[]>;
+  onOpenTargets: (callback: (targets: LaunchTarget[]) => void) => () => void;
+  openNewWindow: (targetPath?: string) => Promise<void>;
+  /** Fires when another window saved the settings. */
+  onSettingsChanged: (callback: (settings: AppSettings) => void) => () => void;
+  getFileManagerStatus: () => Promise<FileManagerStatus>;
+  /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
+  setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
 }

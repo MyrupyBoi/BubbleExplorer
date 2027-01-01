@@ -172,6 +172,13 @@ function createBubbleDevApiPlugin(): Plugin {
       }
     },
     watchDirectory: () => undefined,
+    claimLaunchTargets: () => [],
+    openNewWindow: () => undefined,
+    getFileManagerStatus: () => ({ supported: false, state: 'off' }),
+    setFileManagerEnabled: () => ({
+      ok: false,
+      error: 'This setting needs the installed Windows app.',
+    }),
   };
 
   return {

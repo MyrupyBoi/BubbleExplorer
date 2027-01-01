@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { THIS_PC_PATH, type ViewMode } from '../../shared/types';
+import { THIS_PC_PATH, type LaunchTarget, type ViewMode } from '../../shared/types';
 
 export interface ExplorerTab {
   id: string;
@@ -8,6 +8,8 @@ export interface ExplorerTab {
   history: string[];
   historyIndex: number;
   viewMode?: ViewMode;
+  /** Item to focus the first time this tab is shown. */
+  pendingFocus?: string;
 }
 
 export function deriveTabTitle(targetPath: string, fallback?: string): string {
@@ -21,18 +23,28 @@ export function deriveTabTitle(targetPath: string, fallback?: string): string {
   return parts[parts.length - 1] ?? targetPath;
 }
 
-export function useExplorerTabs(defaultViewMode: ViewMode) {
-  const nextIdRef = useRef(2);
-  const [tabs, setTabs] = useState<ExplorerTab[]>([
-    {
-      id: 'tab-1',
-      title: 'This PC',
-      path: THIS_PC_PATH,
-      history: [THIS_PC_PATH],
-      historyIndex: 0,
-    },
-  ]);
-  const [activeTabId, setActiveTabId] = useState<string>('tab-1');
+function createTab(id: string, path: string, title?: string, pendingFocus?: string): ExplorerTab {
+  return {
+    id,
+    title: deriveTabTitle(path, title),
+    path,
+    history: [path],
+    historyIndex: 0,
+    ...(pendingFocus ? { pendingFocus } : {}),
+  };
+}
+
+/** A launch without a folder starts with one tab at "This PC". The last target becomes active. */
+export function useExplorerTabs(defaultViewMode: ViewMode, launchTargets: LaunchTarget[] = []) {
+  const nextIdRef = useRef(Math.max(launchTargets.length, 1) + 1);
+  const [tabs, setTabs] = useState<ExplorerTab[]>(() =>
+    launchTargets.length > 0
+      ? launchTargets.map((t, i) => createTab(`tab-${i + 1}`, t.path, undefined, t.focusPath))
+      : [createTab('tab-1', THIS_PC_PATH)]
+  );
+  const [activeTabId, setActiveTabId] = useState<string>(
+    `tab-${Math.max(launchTargets.length, 1)}`
+  );
 
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.id === activeTabId) ?? tabs[0],
@@ -47,19 +59,15 @@ export function useExplorerTabs(defaultViewMode: ViewMode) {
     setActiveTabId(tabId);
   }, []);
 
-  const openNewTab = useCallback((initialPath: string = THIS_PC_PATH, title?: string): string => {
-    const id = `tab-${nextIdRef.current++}`;
-    const tab: ExplorerTab = {
-      id,
-      title: deriveTabTitle(initialPath, title),
-      path: initialPath,
-      history: [initialPath],
-      historyIndex: 0,
-    };
-    setTabs((prev) => [...prev, tab]);
-    setActiveTabId(id);
-    return id;
-  }, []);
+  const openNewTab = useCallback(
+    (initialPath: string = THIS_PC_PATH, title?: string, pendingFocus?: string): string => {
+      const id = `tab-${nextIdRef.current++}`;
+      setTabs((prev) => [...prev, createTab(id, initialPath, title, pendingFocus)]);
+      setActiveTabId(id);
+      return id;
+    },
+    []
+  );
 
   const closeTab = useCallback(
     (tabId: string): ExplorerTab | null => {

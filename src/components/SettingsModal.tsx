@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  AppWindow,
   Code2,
   FolderSearch,
   Keyboard,
@@ -31,9 +32,10 @@ import type {
 } from '../../shared/types';
 import { bubbleApi } from '../utils/bubbleApi';
 import { KeybindRecorder } from './KeybindRecorder';
+import { WindowsSettings } from './WindowsSettings';
 import { tooltipProps } from './Tooltip';
 
-type SettingsTab = 'ide' | 'keybinds' | 'feel';
+type SettingsTab = 'ide' | 'keybinds' | 'feel' | 'windows';
 
 export interface SettingsModalProps {
   settings: AppSettings;
@@ -221,6 +223,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Sliders size={15} />
             <span>Navigation & Feel</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'windows'}
+            className={`tab-btn ${activeTab === 'windows' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('windows')}
+            {...tooltipProps('Windows', undefined, 'Choose which program opens your folders', 'bottom')}
+          >
+            <AppWindow size={15} />
+            <span>Windows</span>
           </button>
         </div>
 
@@ -452,6 +465,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
           )}
 
+          {activeTab === 'windows' && <WindowsSettings />}
+
           {activeTab === 'keybinds' && (
             <section className="settings-section">
               <div className="section-head">
@@ -467,7 +482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="ghost-btn"
                   onClick={handleResetAllKeybinds}
-                  {...tooltipProps('Reset all keybinds', undefined, 'Restore all 43 shortcuts to default bindings', 'left')}
+                  {...tooltipProps('Reset all keybinds', undefined, 'Restore all shortcuts to default bindings', 'left')}
                 >
                   <RotateCcw size={14} />
                   <span>Reset Defaults</span>

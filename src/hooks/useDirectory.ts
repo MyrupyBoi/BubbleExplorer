@@ -4,10 +4,12 @@ import {
   THIS_PC_PATH,
   type DirectoryListing,
   type FsItem,
+  type LaunchTarget,
   type SortDirection,
   type SortField,
 } from '../../shared/types';
 import { bubbleApi } from '../utils/bubbleApi';
+import { deriveTabTitle } from './useExplorerTabs';
 import { wrapIndex } from '../utils/orbitLayout';
 import { filterFsItems, sortFsItems } from '../utils/sortAndFilter';
 
@@ -37,6 +39,8 @@ export interface UseDirectoryOptions {
   showHidden: boolean;
   sortBy: SortField;
   sortDirection: SortDirection;
+  /** Opened on mount. Defaults to "This PC". */
+  initialTarget?: LaunchTarget;
   onListingLoaded?: (listing: DirectoryListing, isNavigation: boolean) => void;
 }
 
@@ -45,10 +49,16 @@ export function useDirectory({
   showHidden,
   sortBy,
   sortDirection,
+  initialTarget,
   onListingLoaded,
 }: UseDirectoryOptions) {
-  const [currentPath, setCurrentPath] = useState<string>(THIS_PC_PATH);
-  const [listing, setListing] = useState<DirectoryListing>(INITIAL_LISTING);
+  const startPath = initialTarget?.path ?? THIS_PC_PATH;
+  const [currentPath, setCurrentPath] = useState<string>(startPath);
+  const [listing, setListing] = useState<DirectoryListing>(() =>
+    startPath === THIS_PC_PATH
+      ? INITIAL_LISTING
+      : { ...INITIAL_LISTING, path: startPath, displayName: deriveTabTitle(startPath) }
+  );
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [stepCount, setStepCount] = useState<number>(0);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
@@ -61,8 +71,9 @@ export function useDirectory({
   const lastSelectedByParentRef = useRef<Map<string, string>>(new Map());
   const requestIdRef = useRef<number>(0);
   const pendingFocusPathRef = useRef<string | null>(null);
-  const currentPathRef = useRef<string>(THIS_PC_PATH);
+  const currentPathRef = useRef<string>(startPath);
   const selectedItemPathRef = useRef<string | null>(null);
+  const initialFocusRef = useRef<string | null>(initialTarget?.focusPath ?? null);
   const onListingLoadedRef = useRef(onListingLoaded);
   const sortByRef = useRef(sortBy);
   const sortDirectionRef = useRef(sortDirection);
@@ -185,7 +196,7 @@ export function useDirectory({
   useEffect(() => {
     void loadPath(currentPathRef.current, {
       direction: 'none',
-      focusPath: selectedItemPathRef.current,
+      focusPath: selectedItemPathRef.current ?? initialFocusRef.current,
       clearFilter: false,
       clearSelection: false,
     });
