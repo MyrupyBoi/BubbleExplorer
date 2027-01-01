@@ -69,21 +69,26 @@ $configs = [ordered]@{
   'open override + default' = { Set-Verb Directory open $true; Set-Verb Drive open $true };
   'custom default + open override' = { Set-Verb Directory BubbleExplorer $true; Set-Verb Drive BubbleExplorer $true; Set-Verb Directory open $false; Set-Verb Drive open $false };
 }
-if ($Config -ne 'win-e') {
-  Clear-Lab; & $configs[$Config]; Write-Host "== $Config"
-  Probe 'ShellExecute default verb folder' { Act $probe "default `"$folder`"" }
-  Probe 'ShellExecute open folder' { Act $probe "open `"$folder`"" }
-  Probe 'ShellExecute explore folder' { Act $probe "explore `"$folder`"" }
-  Probe 'ShellExecute default verb C:\' { Act $probe 'default C:\' }
-  Probe 'ShellExecute open C:\' { Act $probe 'open C:\' }
-  Probe 'cmd start folder' { Act 'cmd.exe' "/c start `"`" `"$lab`"" }
-  Probe 'explorer.exe folder' { Act 'explorer.exe' "`"$folder`"" }
-  Probe 'SHOpenFolderAndSelectItems' { Act $probe "select `"$(Join-Path $folder 'f.txt')`"" }
-} else {
-  Clear-Lab; Write-Host '== win-e'
-  Probe 'Win+E baseline' { Act $probe 'wine' }
-  New-Item -Force $winE | Out-Null; Set-Item $winE "`"$rec`""; New-ItemProperty -Force $winE -Name DelegateExecute -Value '' | Out-Null
-  Probe 'Win+E with CLSID override' { Act $probe 'wine' }
-  Probe 'explorer.exe without arguments' { Act 'explorer.exe' ' ' }
+function Slow($name, [scriptblock]$act, [int]$wait = 20) {
+  Remove-Item $log -ErrorAction SilentlyContinue; $before = [Win]::Explorer($false); $t = Get-Date
+  $job = & $act; $seen = 'nothing'
+  while (((Get-Date) - $t).TotalSeconds -lt $wait) {
+    if (Test-Path $log) { $seen = 'OURS ' + ((Get-Content -Encoding utf8 $log) -join ' // '); break }
+    if ([Win]::Explorer($false) -gt $before) { $seen = 'EXPLORER'; break }
+    Start-Sleep -Milliseconds 100
+  }
+  $took = [int]((Get-Date) - $t).TotalMilliseconds
+  [void]$job.WaitForExit(20000)
+  Write-Host ("  {0,-34} caller={1} rc={2} first={3}ms {4}" -f $name, [int](($job.ExitTime - $t).TotalMilliseconds), $job.ExitCode, $took, $seen)
+  [void][Win]::Explorer($true); Start-Sleep -Milliseconds 400
 }
+function Go([string]$file, [string]$arguments) { $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -WindowStyle Hidden; $null = $p.Handle; $p }
+Clear-Lab; & $configs[$Config]; Write-Host "== $Config (show in folder)"
+$file = Join-Path $folder 'f.txt'
+Slow 'select api #1' { Go $probe "select `"$file`"" }
+Slow 'select api #2' { Go $probe "select `"$file`"" }
+Slow 'explorer /select' { Go 'explorer.exe' "/select,`"$file`"" }
+Slow 'explorer /select drive file' { Go 'explorer.exe' '/select,"C:\Windows\win.ini"' }
+Slow 'explorer C:\' { Go 'explorer.exe' 'C:\' }
+Slow 'explorer shell:RecycleBinFolder' { Go 'explorer.exe' 'shell:RecycleBinFolder' }
 Clear-Lab
