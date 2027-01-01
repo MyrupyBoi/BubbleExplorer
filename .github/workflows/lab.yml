@@ -1,0 +1,22 @@
+name: Windows lab
+
+# Registry and shell experiments on disposable runners. Nothing here is part of the product.
+on:
+  push:
+    paths: ['scripts/windows/*-lab.ps1', '.github/workflows/lab.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/verb-lab.ps1

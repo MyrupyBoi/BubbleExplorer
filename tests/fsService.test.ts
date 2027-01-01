@@ -25,6 +25,8 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const onWindows = process.platform === 'win32';
+
 describe('fsService', () => {
   let tempDir: string;
   const savedEnvVars: Record<string, string | undefined> = {};
@@ -46,7 +48,25 @@ describe('fsService', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('handles POSIX roots cleanly in isDriveRoot and buildBreadcrumbs', () => {
+  it.runIf(onWindows)('handles drive and share roots in isDriveRoot and buildBreadcrumbs', () => {
+    expect(isDriveRoot('C:\\')).toBe(true);
+    expect(isDriveRoot('C:\\Users')).toBe(false);
+    expect(buildBreadcrumbs('C:\\Users\\me')).toEqual([
+      { label: 'This PC', path: THIS_PC_PATH },
+      { label: 'C:', path: 'C:\\' },
+      { label: 'Users', path: 'C:\\Users' },
+      { label: 'me', path: 'C:\\Users\\me' },
+    ]);
+  });
+
+  it.runIf(onWindows)('lists the system drive with its size', async () => {
+    const drives = await listDrives();
+    const system = drives.find((d) => d.path.toUpperCase() === 'C:\\');
+    expect(system?.kind).toBe('drive');
+    expect(system?.driveMeta?.totalBytes).toBeGreaterThan(0);
+  });
+
+  it.skipIf(onWindows)('handles POSIX roots cleanly in isDriveRoot and buildBreadcrumbs', () => {
     expect(isDriveRoot('/')).toBe(true);
     expect(isDriveRoot('/tmp')).toBe(false);
     expect(isDriveRoot('/tmp/foo/bar')).toBe(false);
@@ -66,7 +86,7 @@ describe('fsService', () => {
     ]);
   });
 
-  it('exposes Home and Root drive items on non-win32 platforms', async () => {
+  it.skipIf(onWindows)('exposes Home and Root drive items on non-win32 platforms', async () => {
     const drives = await listDrives();
     expect(drives.length).toBeGreaterThanOrEqual(1);
     const paths = drives.map((d) => d.path);
@@ -180,7 +200,7 @@ describe('fsService', () => {
     expect((await revealInExplorer(THIS_PC_PATH)).ok).toBe(false);
   });
 
-  it('returns friendly message when non-win32 Trash folder does not exist', async () => {
+  it.skipIf(onWindows)('returns friendly message when non-win32 Trash folder does not exist', async () => {
     process.env.XDG_DATA_HOME = path.join(tempDir, 'empty-xdg-data');
     const result = await openRecycleBin();
     expect(result.ok).toBe(false);
