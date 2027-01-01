@@ -199,6 +199,20 @@ export function loadSettings(filePath: string): { settings: AppSettings; existed
   }
 }
 
+/** Copies `settings.json` from an older settings folder, unless the new folder already has one. */
+export function migrateSettingsFile(oldDir: string, newDir: string): boolean {
+  const from = path.join(oldDir, 'settings.json');
+  const to = path.join(newDir, 'settings.json');
+  try {
+    if (fs.existsSync(to) || !fs.existsSync(from)) return false;
+    fs.mkdirSync(newDir, { recursive: true });
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function saveSettings(filePath: string, settings: AppSettings): AppSettings {
   const sanitized = mergeWithDefaults(settings);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });

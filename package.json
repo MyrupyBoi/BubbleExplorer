@@ -1,6 +1,7 @@
 {
   "name": "bubble-explorer",
-  "version": "1.0.0",
+  "productName": "BubbleExplorer",
+  "version": "1.1.0",
   "description": "An orbital radial bubble file explorer for Windows with customizable keybinds and instant IDE launching.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -10,12 +11,9 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
-    "test": "vitest run"
-  },
-  "dependencies": {
-    "lucide-react": "^0.511.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "test": "vitest run",
+    "test:electron": "npm run build && node scripts/verify-electron.mjs",
+    "dist": "npm run build && electron-builder --win --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.15.21",
@@ -26,13 +24,18 @@
     "cross-env": "^7.0.3",
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
+    "lucide-react": "^0.511.0",
+    "playwright-core": "^1.63.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.4",
     "wait-on": "^8.0.3"
   },
   "allowScripts": {
-    "electron@36.9.5": true,
+    "electron@45.8.3": true,
     "esbuild@0.25.12": true
-  }
+  },
+  "author": "BubbleExplorer contributors"
 }

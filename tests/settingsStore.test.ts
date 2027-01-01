@@ -1,9 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_KEYBINDS } from '../shared/keybinds';
 import {
   MAX_RECENT_FOLDERS,
   createDefaultSettings,
   mergeWithDefaults,
+  migrateSettingsFile,
 } from '../electron/settingsStore';
 
 describe('settingsStore', () => {
@@ -130,5 +134,24 @@ describe('settingsStore', () => {
     expect(merged.recentFolders[0]).toEqual({ label: 'Docs', path: 'C:\\Docs' });
     expect(merged.recentFolders[1]).toEqual({ label: 'Folder 0', path: 'C:\\Work\\Folder0' });
     expect(merged.recentFolders[7]).toEqual({ label: 'Folder 6', path: 'C:\\Work\\Folder6' });
+  });
+
+  it('brings settings over from the old folder once, and never overwrites newer ones', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bubble-settings-'));
+    try {
+      const oldDir = path.join(dir, 'bubble-explorer');
+      const newDir = path.join(dir, 'BubbleExplorer');
+      expect(migrateSettingsFile(oldDir, newDir)).toBe(false);
+      fs.mkdirSync(oldDir);
+      fs.writeFileSync(path.join(oldDir, 'settings.json'), 'old');
+      expect(migrateSettingsFile(oldDir, newDir)).toBe(true);
+      expect(fs.readFileSync(path.join(newDir, 'settings.json'), 'utf8')).toBe('old');
+      fs.writeFileSync(path.join(newDir, 'settings.json'), 'new');
+      expect(migrateSettingsFile(oldDir, newDir)).toBe(false);
+      expect(fs.readFileSync(path.join(newDir, 'settings.json'), 'utf8')).toBe('new');
+      expect(fs.existsSync(path.join(oldDir, 'settings.json'))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

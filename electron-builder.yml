@@ -1,0 +1,36 @@
+appId: com.myrupyboi.bubbleexplorer
+productName: BubbleExplorer
+copyright: BubbleExplorer contributors
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  - '!**/*.map'
+# The renderer is bundled by Vite, so no npm packages are needed at run time.
+extraResources:
+  - from: build/restore-file-explorer.reg
+    to: Restore File Explorer.reg
+  - from: native/bin
+    to: native
+    filter: ['*.exe']
+asar: true
+npmRebuild: false
+publish: null
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+nsis:
+  # Per-user: no administrator rights, and always %LOCALAPPDATA%\Programs\BubbleExplorer, so the
+  # path registered for folders stays valid across upgrades.
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+  artifactName: BubbleExplorer-Setup-${version}.${ext}
