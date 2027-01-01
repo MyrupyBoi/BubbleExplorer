@@ -3,6 +3,7 @@ import type {
   AppSettings,
   BubbleApi,
   ConflictPolicy,
+  ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
   UndoRecord,
@@ -28,10 +29,18 @@ const api: BubbleApi = {
     ipcRenderer.invoke('fs:createFile', parentPath, name, initialContent),
   renameItem: (targetPath: string, newName: string) =>
     ipcRenderer.invoke('fs:rename', targetPath, newName),
-  copyItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-    ipcRenderer.invoke('fs:copy', sourcePaths, destDir, conflictPolicy),
-  moveItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-    ipcRenderer.invoke('fs:move', sourcePaths, destDir, conflictPolicy),
+  copyItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
+  ) => ipcRenderer.invoke('fs:copy', sourcePaths, destDir, conflictPolicy, resolutions),
+  moveItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
+  ) => ipcRenderer.invoke('fs:move', sourcePaths, destDir, conflictPolicy, resolutions),
   duplicateItems: (sourcePaths: string[]) => ipcRenderer.invoke('fs:duplicate', sourcePaths),
   trashItems: (targetPaths: string[]) => ipcRenderer.invoke('fs:trash', targetPaths),
   deleteItemsPermanent: (targetPaths: string[]) =>

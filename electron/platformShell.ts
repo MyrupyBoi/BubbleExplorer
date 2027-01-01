@@ -262,13 +262,14 @@ async function moveAcrossDevices(src: string, dest: string): Promise<void> {
  * Moves a file or folder to the OS Recycle Bin / Trash.
  * In Node fallback environments, moves the item into `$XDG_DATA_HOME/Trash/files`,
  * `~/.local/share/Trash/files`, or `os.tmpdir()/bubble-explorer-trash` with a unique suffix.
+ * Returns where the item now is, or `null` when the OS does not say.
  */
-export async function trashItem(targetPath: string): Promise<void> {
+export async function trashItem(targetPath: string): Promise<string | null> {
   const resolved = path.resolve(targetPath);
   const electron = getElectronMain();
   if (electron?.shell && typeof electron.shell.trashItem === 'function') {
     await electron.shell.trashItem(resolved);
-    return;
+    return null;
   }
 
   await fsp.lstat(resolved);
@@ -277,7 +278,7 @@ export async function trashItem(targetPath: string): Promise<void> {
   const fallbackTrashDir = path.join(os.tmpdir(), 'bubble-explorer-trash');
   const originalName = path.basename(resolved);
 
-  const attemptMoveInto = async (trashDir: string): Promise<void> => {
+  const attemptMoveInto = async (trashDir: string): Promise<string> => {
     await fsp.mkdir(trashDir, { recursive: true });
     const destination = pickUniqueTrashDestination(trashDir, originalName);
     try {
@@ -290,15 +291,16 @@ export async function trashItem(targetPath: string): Promise<void> {
         throw err;
       }
     }
+    return destination;
   };
 
   try {
-    await attemptMoveInto(primaryTrashDir);
+    return await attemptMoveInto(primaryTrashDir);
   } catch (err) {
     if (primaryTrashDir === fallbackTrashDir) {
       throw err;
     }
-    await attemptMoveInto(fallbackTrashDir);
+    return attemptMoveInto(fallbackTrashDir);
   }
 }
 

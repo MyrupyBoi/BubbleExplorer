@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import type {
   AppSettings,
   ConflictPolicy,
+  ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
   UndoRecord,
@@ -40,6 +41,7 @@ import {
   openWithDialog,
 } from './electron/ideService';
 import { getUserDataPath, writeClipboardText } from './electron/platformShell';
+import { disposeStaleBackups } from './electron/replacedBackups';
 import { searchDirectory } from './electron/searchService';
 import { createDefaultSettings, loadSettings, saveSettings } from './electron/settingsStore';
 
@@ -129,9 +131,19 @@ function createBubbleDevApiPlugin(): Plugin {
       createFile(args[0] as string, args[1] as string, args[2] as string | undefined),
     renameItem: (args) => renameItem(args[0] as string, args[1] as string),
     copyItems: (args) =>
-      copyItems(args[0] as string[], args[1] as string, args[2] as ConflictPolicy | undefined),
+      copyItems(
+        args[0] as string[],
+        args[1] as string,
+        args[2] as ConflictPolicy | undefined,
+        args[3] as ConflictResolutions | undefined
+      ),
     moveItems: (args) =>
-      moveItems(args[0] as string[], args[1] as string, args[2] as ConflictPolicy | undefined),
+      moveItems(
+        args[0] as string[],
+        args[1] as string,
+        args[2] as ConflictPolicy | undefined,
+        args[3] as ConflictResolutions | undefined
+      ),
     duplicateItems: (args) => duplicateItems(args[0] as string[]),
     trashItems: (args) => trashItems(args[0] as string[]),
     deleteItemsPermanent: (args) => deleteItemsPermanent(args[0] as string[]),
@@ -165,7 +177,8 @@ function createBubbleDevApiPlugin(): Plugin {
   return {
     name: 'bubble-explorer-dev-api',
     apply: 'serve',
-    configureServer(server) {
+    async configureServer(server) {
+      await disposeStaleBackups().catch(() => {});
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
         const pathname = rawUrl.split('?')[0];

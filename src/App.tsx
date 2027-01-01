@@ -33,6 +33,7 @@ import {
   type AppSettings,
   type BreadcrumbItem,
   type ConflictPolicy,
+  type ConflictResolutions,
   type DirectoryListing,
   type FileConflictItem,
   type FilePreviewData,
@@ -795,14 +796,15 @@ export const App: React.FC = () => {
       sourcePaths: string[],
       destDir: string,
       policy: ConflictPolicy,
-      clearClipboardOnDone: boolean
+      clearClipboardOnDone: boolean,
+      resolutions?: ConflictResolutions
     ) => {
       if (sourcePaths.length === 0 || !destDir || destDir === THIS_PC_PATH) return;
       try {
         const res =
           operation === 'copy'
-            ? await bubbleApi.copyItems(sourcePaths, destDir, policy)
-            : await bubbleApi.moveItems(sourcePaths, destDir, policy);
+            ? await bubbleApi.copyItems(sourcePaths, destDir, policy, resolutions)
+            : await bubbleApi.moveItems(sourcePaths, destDir, policy, resolutions);
 
         if (res.conflicts && res.conflicts.length > 0) {
           setConflictState({
@@ -815,15 +817,21 @@ export const App: React.FC = () => {
           return;
         }
 
+        const count = res.createdPaths.length;
+        const verb = operation === 'copy' ? 'Copy' : 'Move';
+        pushUndo(`${verb} ${pluralize(Math.max(count, 1), 'item')}`, res.undoRecord);
+
         if (!res.ok) {
           showToast('error', res.error ?? `Failed to ${operation} items.`);
+          // Part of the batch may have gone through before the failure.
+          if (res.undoRecord) {
+            invalidateThumbsForPaths(sourcePaths);
+            void directory.refresh();
+          }
           return;
         }
 
-        const count = res.createdPaths.length;
         if (count > 0) {
-          const verb = operation === 'copy' ? 'Copy' : 'Move';
-          pushUndo(`${verb} ${pluralize(count, 'item')}`, res.undoRecord);
           showToast(
             'success',
             `${operation === 'copy' ? 'Copied' : 'Moved'} ${pluralize(count, 'item')}`
@@ -907,11 +915,12 @@ export const App: React.FC = () => {
         return;
       }
       const res = await bubbleApi.duplicateItems(paths);
+      pushUndo(`Duplicate ${pluralize(res.createdPaths.length, 'item')}`, res.undoRecord);
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not duplicate items.');
+        if (res.undoRecord) void directory.refresh();
         return;
       }
-      pushUndo(`Duplicate ${pluralize(res.createdPaths.length, 'item')}`, res.undoRecord);
       showToast('success', `Duplicated ${pluralize(res.createdPaths.length, 'item')}`);
       void directory.refresh(res.createdPaths[0] ?? undefined);
     },
@@ -927,8 +936,10 @@ export const App: React.FC = () => {
         return;
       }
       const res = await bubbleApi.trashItems(paths);
+      pushUndo(`Delete ${pluralize(paths.length, 'item')}`, res.undoRecord);
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not move items to Recycle Bin.');
+        if (res.undoRecord) void directory.refresh(null);
         return;
       }
       invalidateThumbsForPaths(paths);
@@ -936,7 +947,7 @@ export const App: React.FC = () => {
       showToast('success', `Moved ${pluralize(paths.length, 'item')} to Recycle Bin`);
       void directory.refresh(null);
     },
-    [directory, getEffectiveTargets, invalidateThumbsForPaths, showToast]
+    [directory, getEffectiveTargets, invalidateThumbsForPaths, pushUndo, showToast]
   );
 
   const handleConfirmPermanentDelete = useCallback(async () => {
@@ -944,15 +955,18 @@ export const App: React.FC = () => {
     const paths = deleteConfirmItems.map((item) => item.path);
     setDeleteConfirmItems(null);
     const res = await bubbleApi.deleteItemsPermanent(paths);
+    // Without this entry, Ctrl+Z would silently undo whatever came before the delete.
+    pushUndo(`Permanently delete ${pluralize(paths.length, 'item')}`, { kind: 'irreversible' });
     if (!res.ok) {
       showToast('error', res.error ?? 'Could not delete items.');
+      void directory.refresh();
       return;
     }
     invalidateThumbsForPaths(paths);
     directory.clearSelection();
     showToast('success', `Permanently deleted ${pluralize(paths.length, 'item')}`);
     void directory.refresh(null);
-  }, [deleteConfirmItems, directory, invalidateThumbsForPaths, showToast]);
+  }, [deleteConfirmItems, directory, invalidateThumbsForPaths, pushUndo, showToast]);
 
   const handleCreateSubmit = useCallback(
     async (name: string, templateContent?: string) => {
@@ -1033,13 +1047,19 @@ export const App: React.FC = () => {
       showToast('info', 'Nothing to undo.');
       return;
     }
-    const [top, ...rest] = undoStack;
+    const [top] = undoStack;
+    // Take the entry off first, so pressing Ctrl+Z twice quickly can't run the same undo twice.
+    setUndoStack((prev) => prev.filter((entry) => entry !== top));
     const res = await bubbleApi.undoOperation(top.record);
     if (!res.ok) {
+      const { remainingRecord } = res;
+      if (remainingRecord) {
+        setUndoStack((prev) => [{ label: top.label, record: remainingRecord }, ...prev]);
+      }
       showToast('error', res.error ?? 'Undo failed.');
+      void directory.refresh();
       return;
     }
-    setUndoStack(rest);
     showToast('success', `Undid: ${top.label}`);
     void directory.refresh();
   }, [directory, showToast, undoStack]);
@@ -2308,15 +2328,16 @@ export const App: React.FC = () => {
         <ConflictResolutionModal
           conflicts={conflictState.conflicts}
           operation={conflictState.operation}
-          onResolve={(policy) => {
+          onResolve={(resolutions) => {
             const pending = conflictState;
             setConflictState(null);
             void executeTransfer(
               pending.operation,
               pending.sourcePaths,
               pending.destDir,
-              policy,
-              pending.clearClipboardOnDone
+              'ask',
+              pending.clearClipboardOnDone,
+              resolutions
             );
           }}
           onCancel={() => setConflictState(null)}

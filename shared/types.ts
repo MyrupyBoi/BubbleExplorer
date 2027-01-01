@@ -154,14 +154,56 @@ export interface FileConflictItem {
   sourcePath: string;
   destPath: string;
   name: string;
+  /** Path inside the transferred selection, e.g. `Photos\\2024\\a.jpg`. */
+  displayPath: string;
   isDirectory: boolean;
+  /** False when one side is a folder and the other is a file. */
+  canReplace: boolean;
+  sourceSizeBytes?: number;
+  sourceModifiedMs?: number;
+  destSizeBytes?: number;
+  destModifiedMs?: number;
+}
+
+/** Answers for individual conflicts, keyed by `FileConflictItem.destPath`. */
+export type ConflictResolutions = Record<string, Exclude<ConflictPolicy, 'ask'>>;
+
+/** A file that a transfer replaced, and where it is kept until the undo entry expires. */
+export interface ReplacedItem {
+  originalPath: string;
+  backupPath: string;
+}
+
+export interface TrashedItem {
+  originalPath: string;
+  /** Where the item is inside the Recycle Bin, or `null` if the OS did not say. */
+  trashedPath: string | null;
 }
 
 export type UndoRecord =
   | { kind: 'create'; paths: string[] }
   | { kind: 'rename'; oldPath: string; newPath: string }
-  | { kind: 'copy'; createdPaths: string[] }
-  | { kind: 'move'; moves: Array<{ fromPath: string; toPath: string }> };
+  | { kind: 'copy'; createdPaths: string[]; replaced?: ReplacedItem[] }
+  | {
+      kind: 'move';
+      moves: Array<{ fromPath: string; toPath: string }>;
+      replaced?: ReplacedItem[];
+      /** Folders the move created, removed on undo if they end up empty. */
+      createdDirs?: string[];
+      /** Source folders the move emptied into an existing folder, recreated on undo. */
+      removedDirs?: string[];
+    }
+  | { kind: 'trash'; items: TrashedItem[] }
+  | { kind: 'irreversible' };
+
+export interface UndoResult extends ActionResult {
+  /** What is still left to undo after a partial failure. Absent when retrying can't help. */
+  remainingRecord?: UndoRecord;
+}
+
+export interface TrashResult extends ActionResult {
+  undoRecord?: UndoRecord;
+}
 
 export interface TransferResult {
   ok: boolean;
@@ -254,17 +296,19 @@ export interface BubbleApi {
   copyItems: (
     sourcePaths: string[],
     destDir: string,
-    conflictPolicy?: ConflictPolicy
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
   ) => Promise<TransferResult>;
   moveItems: (
     sourcePaths: string[],
     destDir: string,
-    conflictPolicy?: ConflictPolicy
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
   ) => Promise<TransferResult>;
   duplicateItems: (sourcePaths: string[]) => Promise<TransferResult>;
-  trashItems: (targetPaths: string[]) => Promise<ActionResult>;
+  trashItems: (targetPaths: string[]) => Promise<TrashResult>;
   deleteItemsPermanent: (targetPaths: string[]) => Promise<ActionResult>;
-  undoOperation: (record: UndoRecord) => Promise<ActionResult>;
+  undoOperation: (record: UndoRecord) => Promise<UndoResult>;
   compressToZip: (sourcePaths: string[], destZipPath?: string) => Promise<TransferResult>;
   extractZip: (zipPath: string, destDir?: string) => Promise<TransferResult>;
   readFilePreview: (targetPath: string) => Promise<FilePreviewData>;

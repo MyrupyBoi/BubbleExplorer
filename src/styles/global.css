@@ -3752,6 +3752,39 @@ textarea:focus-visible {
   background: linear-gradient(135deg, #be123c, #e11d48);
 }
 
+.dialog-conflict-choices {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.dialog-choice-btn {
+  padding: 3px 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dialog-choice-btn:hover:not(:disabled) {
+  background: rgba(168, 85, 247, 0.14);
+  color: var(--text-primary);
+}
+
+.dialog-choice-btn.is-active {
+  background: rgba(168, 85, 247, 0.28);
+  color: #f3e8ff;
+}
+
+.dialog-choice-btn:disabled,
+.dialog-option-card:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .dialog-conflict-options {
   display: flex;
   flex-direction: column;

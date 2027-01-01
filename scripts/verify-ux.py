@@ -452,6 +452,55 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         assert (sandbox_root / "EmptyFolder" / "readme - Copy.txt").is_file()
         navigate_via_address_bar(page, str(sandbox_root))
 
+        # 7b. Folder merge with a choice per file, then undo restores both sides
+        merge_src = sandbox_root / "MergeSource" / "Album"
+        merge_dest = sandbox_root / "MergeTarget" / "Album"
+        for folder in (merge_src, merge_dest):
+            folder.mkdir(parents=True)
+        for name in ("one.txt", "two.txt"):
+            (merge_src / name).write_text("incoming", encoding="utf-8")
+            (merge_dest / name).write_text("existing", encoding="utf-8")
+        (merge_dest / "keep.txt").write_text("keep", encoding="utf-8")
+        navigate_via_address_bar(page, str(merge_src.parent))
+        page.locator(".grid-card", has_text="Album").click()
+        page.keyboard.press("Control+c")
+        navigate_via_address_bar(page, str(merge_dest.parent))
+        page.keyboard.press("Control+v")
+        conflict.wait_for(state="visible", timeout=3000)
+        rows = conflict.locator(".dialog-item-row")
+        assert rows.count() == 2, f"Expected one conflict per file, got {rows.count()}"
+        rows.filter(has_text="one.txt").locator(".dialog-choice-btn", has_text="Replace").click()
+        rows.filter(has_text="two.txt").locator(".dialog-choice-btn", has_text="Skip").click()
+        maybe_shot(page, shots_dir, "04b_conflict_per_file_1280x820.png")
+        conflict.locator("button", has_text="Apply Choices").click()
+        conflict.wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(350)
+        assert (merge_dest / "one.txt").read_text() == "incoming"
+        assert (merge_dest / "two.txt").read_text() == "existing"
+        assert (merge_dest / "keep.txt").read_text() == "keep"
+        page.keyboard.press("Control+z")
+        page.wait_for_timeout(350)
+        assert (merge_dest / "one.txt").read_text() == "existing"
+
+        # 7c. Undo right after a permanent delete must not undo something older
+        page.locator(".grid-card", has_text="Album").click()
+        page.keyboard.press("F2")
+        dialog.wait_for(state="visible", timeout=3000)
+        dialog.locator("input.dialog-input").fill("Renamed")
+        dialog.locator("button[type='submit']").click()
+        page.wait_for_timeout(300)
+        (merge_dest.parent / "doomed.txt").write_text("x", encoding="utf-8")
+        page.keyboard.press("F5")
+        page.locator(".grid-card", has_text="doomed.txt").click()
+        page.keyboard.press("Shift+Delete")
+        dialog.wait_for(state="visible", timeout=3000)
+        dialog.locator("button", has_text="Delete Permanently").click()
+        page.wait_for_timeout(300)
+        page.keyboard.press("Control+z")
+        page.wait_for_timeout(300)
+        assert (merge_dest.parent / "Renamed").is_dir(), "Ctrl+Z after a delete undid the rename"
+        navigate_via_address_bar(page, str(sandbox_root))
+
         # 8. Preview Pane (folder spacing + ZIP compress/preview/extract)
         page.keyboard.press("Alt+p")
         page.locator(".preview-pane").wait_for(state="visible", timeout=3000)

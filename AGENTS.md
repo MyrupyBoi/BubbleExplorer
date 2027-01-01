@@ -64,6 +64,7 @@ BubbleExplorer/
 ├── ROADMAP.md                        # 7-pillar File Explorer replacement roadmap & status
 ├── AGENTS.md                         # This handbook (shared instructions for all coding agents)
 ├── CLAUDE.md                         # Imports AGENTS.md for Claude Code
+├── .github/workflows/ci.yml          # Typecheck, unit tests and build on Windows and Linux; UX suite on Linux
 ├── scripts/
 │   └── verify-ux.py                  # Self-cleaning Playwright E2E user-journey verifier
 ├── shared/
@@ -74,7 +75,9 @@ BubbleExplorer/
 │   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 34 methods)
 │   ├── platformShell.ts              # Guarded runtime wrapper for Electron app/shell/clipboard with Node/XDG fallbacks
 │   ├── fsService.ts                  # Drives, listDirectory, resolvePathInput, getKnownFolders, openRecycleBin, readFilePreview, getItemProperties, computeChecksum, setReadOnly, DirectoryWatcher
-│   ├── fsOperations.ts               # validateEntryName, generateCopyName, createFolder/File, renameItem, copyItems, moveItems, duplicateItems, trashItems, deleteItemsPermanent, undoOperation
+│   ├── fsOperations.ts               # validateEntryName, createFolder/File, renameItem, copyItems, moveItems, duplicateItems, trashItems, deleteItemsPermanent, undoOperation
+│   ├── transferEngine.ts             # Copy/move engine: folder merge, per-file conflicts, staged writes, cross-volume moves, undo records
+│   ├── replacedBackups.ts            # Keeps files a transfer replaced until undo can't need them, then sends them to the Recycle Bin
 │   ├── archiveService.ts             # crc32, compressToZip, listZipEntries, extractZip (node:zlib + Zip Slip guards)
 │   ├── searchService.ts              # Recursive searchDirectory with wildcards (*, ?), hidden/foldersOnly filters, result cap
 │   ├── ideService.ts                 # Built-in presets, detectInstalledIdes, buildLaunchArgs, quoteShellArg, launchIde, openTerminal, openWithDialog
@@ -112,6 +115,7 @@ BubbleExplorer/
 │   └── styles/
 │       └── global.css                # Obsidian-purple glassmorphic design system, dark scrollbars, responsive breakpoints (1040px/880px)
 └── tests/
+    ├── dataSafety.test.ts            # Data-loss regressions: merge, failed replace, undo, cross-volume moves, backups
     ├── archiveService.test.ts        # ZIP compress/list/extract & Zip Slip traversal defense
     ├── fileDialogs.test.ts           # Client-side Windows filename validator edge cases
     ├── fsOperations.test.ts          # CRUD, copy/move conflicts, keepBoth, trash, undo
@@ -147,12 +151,12 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 | `createFolder(parentPath, name)` | `fs:createFolder` | Creates folder, returns `TransferResult` with `UndoRecord` |
 | `createFile(parentPath, name, initialContent?)` | `fs:createFile` | Creates file with optional template content |
 | `renameItem(targetPath, newName)` | `fs:rename` | Renames file/folder (supports case-only hop rename) |
-| `copyItems(sourcePaths, destDir, conflictPolicy?)` | `fs:copy` | Copies items applying `ask`/`replace`/`keepBoth`/`skip` policy |
-| `moveItems(sourcePaths, destDir, conflictPolicy?)` | `fs:move` | Moves items (with `EXDEV` cross-device fallback) and conflict policy |
+| `copyItems(sourcePaths, destDir, conflictPolicy?, resolutions?)` | `fs:copy` | Copies and merges folders. `ask` returns one conflict per file; `resolutions` answers them by `destPath` |
+| `moveItems(sourcePaths, destDir, conflictPolicy?, resolutions?)` | `fs:move` | Same rules as `copyItems`, with an `EXDEV` cross-volume fallback |
 | `duplicateItems(sourcePaths)` | `fs:duplicate` | Duplicates items using `" - Copy"` collision-safe suffixes |
-| `trashItems(targetPaths)` | `fs:trash` | Sends items to Recycle Bin / XDG Trash |
+| `trashItems(targetPaths)` | `fs:trash` | Sends items to Recycle Bin / XDG Trash, returns a `trash` `UndoRecord` |
 | `deleteItemsPermanent(targetPaths)` | `fs:deletePermanent` | Permanently removes files/folders |
-| `undoOperation(record)` | `fs:undo` | Reverts `create`, `rename`, `copy`, or `move` undo records |
+| `undoOperation(record)` | `fs:undo` | Reverts an `UndoRecord`. On partial failure `remainingRecord` holds what is still undoable |
 | `compressToZip(sourcePaths, destZipPath?)` | `fs:compressZip` | Compresses items into a `.zip` archive via `node:zlib` |
 | `extractZip(zipPath, destDir?)` | `fs:extractZip` | Extracts `.zip` archive with Zip Slip path-traversal guards |
 | `readFilePreview(targetPath)` | `fs:preview` | Returns bounded text/image/archive/folder/drive `FilePreviewData` |
@@ -253,4 +257,5 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 5. **`dist-electron` path invariant**: `tsconfig.electron.json` compiles `electron/**/*` and `shared/**/*` with `"rootDir": "."` to `dist-electron/electron/main.js` and `dist-electron/electron/preload.js`. Production HTML resolves via `path.join(__dirname, '../../dist/index.html')`.
 6. **Custom titlebar drag region**: `electron/main.ts` uses `titleBarStyle: 'hidden'` + `titleBarOverlay` (`height: 40`) on Windows. Interactive elements inside `.titlebar` carry `.no-drag`, and right padding (`148px`) reserves space for native min/max/close buttons.
 7. **Zip Slip defense**: `electron/archiveService.ts` rejects null bytes, leading slashes, drive prefixes, backslash escapes, `..` traversal, symlink chains, and out-of-bounds targets before extracting any entry.
-8. **File stat cap**: `populateFileStats()` skips bulk `fs.stat()` on directories with >200 files so large directories stay instantaneous.
+8. **Never lose a file**: all copies and moves go through `electron/transferEngine.ts`. Don't add `fs.rm` or `fs.cp` calls that can touch user data outside it. Replaced files are stashed in `.BubbleExplorer-replaced` on the same volume and restored by undo; undoing a create or copy uses the Recycle Bin. Every delete must push an undo entry (`irreversible` if it can't be undone), or Ctrl+Z would undo something older.
+9. **File stat cap**: `populateFileStats()` skips bulk `fs.stat()` on directories with >200 files so large directories stay instantaneous.

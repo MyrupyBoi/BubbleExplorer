@@ -4,19 +4,37 @@ import {
   THIS_PC_PATH,
   type ActionResult,
   type ConflictPolicy,
+  type ConflictResolutions,
   type FileConflictItem,
+  type ReplacedItem,
   type TransferResult,
+  type TrashedItem,
+  type TrashResult,
   type UndoRecord,
+  type UndoResult,
 } from '../shared/types';
 import { trashItem } from './platformShell';
+import { releaseBackup } from './replacedBackups';
+import {
+  findConflicts,
+  generateCopyName,
+  isSameOrDescendant,
+  lstatOrNull,
+  moveToFreePath,
+  pathKey,
+  renamePatiently,
+  runTransfer,
+  type TransferContext,
+  type TransferOperation,
+} from './transferEngine';
+
+export { generateCopyName };
 
 const ILLEGAL_NAME_CHARS = /[<>:"/\\|?*]/;
 const RESERVED_DOS_NAMES = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 
 function pathsEqual(a: string, b: string): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  return pathKey(a) === pathKey(b);
 }
 
 function isDriveRoot(targetPath: string): boolean {
@@ -25,26 +43,8 @@ function isDriveRoot(targetPath: string): boolean {
   return normalized.toLowerCase() === parsed.root.toLowerCase();
 }
 
-function isSameOrDescendant(ancestor: string, target: string): boolean {
-  const rel = path.relative(path.resolve(ancestor), path.resolve(target));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 async function pathExists(targetPath: string): Promise<boolean> {
-  try {
-    await fs.lstat(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function splitStemExt(name: string): { stem: string; ext: string } {
-  const ext = path.extname(name);
-  if (!ext || ext === name) {
-    return { stem: name, ext: '' };
-  }
-  return { stem: name.slice(0, -ext.length), ext };
+  return (await lstatOrNull(targetPath)) !== null;
 }
 
 function hasControlChars(value: string): boolean {
@@ -73,27 +73,10 @@ function getFriendlyOpError(err: unknown): string {
   if (code === 'ENOSPC') {
     return 'There is not enough free disk space to complete this operation.';
   }
-  return err instanceof Error ? err.message : 'File operation failed.';
-}
-
-async function moveEntry(src: string, dest: string): Promise<void> {
-  try {
-    await fs.rename(src, dest);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'EXDEV') {
-      await fs.cp(src, dest, {
-        recursive: true,
-        preserveTimestamps: true,
-        verbatimSymlinks: true,
-        force: false,
-        errorOnExist: true,
-      });
-      await fs.rm(src, { recursive: true, force: true });
-    } else {
-      throw err;
-    }
+  if (code === 'EBUSY') {
+    return 'The item is in use by another program.';
   }
+  return err instanceof Error ? err.message : 'File operation failed.';
 }
 
 async function renameWithCaseSafety(oldPath: string, newPath: string): Promise<void> {
@@ -103,7 +86,7 @@ async function renameWithCaseSafety(oldPath: string, newPath: string): Promise<v
   const isCaseOnly = oldBase.toLowerCase() === newBase.toLowerCase();
 
   if (!isCaseOnly) {
-    await fs.rename(oldPath, newPath);
+    await renamePatiently(oldPath, newPath);
     return;
   }
 
@@ -160,29 +143,6 @@ export function validateEntryName(rawName: string): {
   }
 
   return { ok: true, trimmed };
-}
-
-export async function generateCopyName(
-  dirPath: string,
-  originalName: string,
-  existsFn: (candidatePath: string) => Promise<boolean> = pathExists
-): Promise<string> {
-  const { stem, ext } = splitStemExt(originalName);
-  let candidate = `${stem} - Copy${ext}`;
-  if (!(await existsFn(path.join(dirPath, candidate)))) {
-    return candidate;
-  }
-
-  let index = 2;
-  while (index < 10_000) {
-    candidate = `${stem} - Copy (${index})${ext}`;
-    if (!(await existsFn(path.join(dirPath, candidate)))) {
-      return candidate;
-    }
-    index += 1;
-  }
-
-  return `${stem} - Copy (${Date.now()})${ext}`;
 }
 
 export async function createFolder(parentPath: string, name: string): Promise<TransferResult> {
@@ -326,68 +286,62 @@ function dedupeResolvedPaths(sourcePaths: string[]): string[] {
   return unique;
 }
 
-export async function copyItems(
+/** Plans and runs a copy or move. With the `ask` policy, conflicts are returned and nothing changes. */
+async function transferItems(
+  operation: TransferOperation,
   sourcePaths: string[],
   destDir: string,
-  conflictPolicy: ConflictPolicy = 'ask'
+  conflictPolicy: ConflictPolicy,
+  resolutions: ConflictResolutions,
+  ctx: TransferContext
 ): Promise<TransferResult> {
   if (!destDir || destDir === THIS_PC_PATH) {
-    return { ok: false, error: 'Cannot copy items into This PC.', createdPaths: [] };
+    return { ok: false, error: `Cannot ${operation} items into This PC.`, createdPaths: [] };
   }
 
   const resolvedDest = path.resolve(destDir);
+  const entries: Array<{ src: string; dest: string }> = [];
+  const conflicts: FileConflictItem[] = [];
+  const answered = new Set(Object.keys(resolutions).map(pathKey));
+
   try {
-    const destStat = await fs.stat(resolvedDest);
-    if (!destStat.isDirectory()) {
+    if (!(await fs.stat(resolvedDest)).isDirectory()) {
       return { ok: false, error: 'Destination path is not a folder.', createdPaths: [] };
+    }
+    for (const src of dedupeResolvedPaths(sourcePaths)) {
+      const srcStat = await fs.lstat(src);
+      const name = path.basename(src);
+      if (isDriveRoot(src)) {
+        return { ok: false, error: `Cannot ${operation} a drive root.`, createdPaths: [] };
+      }
+      const isSameDir = pathsEqual(path.dirname(src), resolvedDest);
+      if (isSameDir && operation === 'move') continue;
+      if (srcStat.isDirectory() && isSameOrDescendant(src, resolvedDest)) {
+        return {
+          ok: false,
+          error: `Cannot ${operation} "${name}" into itself or one of its subfolders.`,
+          createdPaths: [],
+        };
+      }
+      if (isSameDir) {
+        const taken = new Set(entries.map((entry) => pathKey(entry.dest)));
+        const copyName = await generateCopyName(
+          resolvedDest,
+          name,
+          async (candidate) => taken.has(pathKey(candidate)) || (await pathExists(candidate))
+        );
+        entries.push({ src, dest: path.join(resolvedDest, copyName) });
+        continue;
+      }
+      const dest = path.join(resolvedDest, name);
+      entries.push({ src, dest });
+      if (conflictPolicy === 'ask') {
+        const found = await findConflicts(src, dest);
+        conflicts.push(...found.filter((item) => !answered.has(pathKey(item.destPath))));
+      }
     }
   } catch (err) {
     return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
-  }
-
-  const sources = dedupeResolvedPaths(sourcePaths);
-  if (sources.length === 0) {
-    return { ok: true, createdPaths: [] };
-  }
-
-  interface PlannedCopy {
-    src: string;
-    name: string;
-    isSameDir: boolean;
-    destPath: string;
-    hasConflict: boolean;
-  }
-
-  const plans: PlannedCopy[] = [];
-  const conflicts: FileConflictItem[] = [];
-
-  for (const src of sources) {
-    let srcStat: Awaited<ReturnType<typeof fs.lstat>>;
-    try {
-      srcStat = await fs.lstat(src);
-    } catch (err) {
-      return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
-    }
-
-    const name = path.basename(src);
-    const isDirectory = srcStat.isDirectory();
-    if (isDirectory && isSameOrDescendant(src, resolvedDest)) {
-      return {
-        ok: false,
-        error: `Cannot copy "${name}" into itself or one of its subfolders.`,
-        createdPaths: [],
-      };
-    }
-
-    const isSameDir = pathsEqual(path.dirname(src), resolvedDest);
-    const destPath = path.join(resolvedDest, name);
-    const hasConflict = !isSameDir && (await pathExists(destPath));
-
-    if (hasConflict && conflictPolicy === 'ask') {
-      conflicts.push({ sourcePath: src, destPath, name, isDirectory });
-    }
-
-    plans.push({ src, name, isSameDir, destPath, hasConflict });
   }
 
   if (conflicts.length > 0) {
@@ -399,159 +353,41 @@ export async function copyItems(
     };
   }
 
-  const createdPaths: string[] = [];
-  for (const plan of plans) {
-    try {
-      let finalDest = plan.destPath;
-      if (plan.isSameDir) {
-        const copyName = await generateCopyName(resolvedDest, plan.name);
-        finalDest = path.join(resolvedDest, copyName);
-      } else if (await pathExists(finalDest)) {
-        if (conflictPolicy === 'skip') {
-          continue;
-        }
-        if (conflictPolicy === 'keepBoth') {
-          const copyName = await generateCopyName(resolvedDest, plan.name);
-          finalDest = path.join(resolvedDest, copyName);
-        } else if (conflictPolicy === 'replace') {
-          await fs.rm(finalDest, { recursive: true, force: true });
-        }
-      }
-
-      await fs.cp(plan.src, finalDest, {
-        recursive: true,
-        preserveTimestamps: true,
-        verbatimSymlinks: true,
-        force: false,
-        errorOnExist: true,
-      });
-      createdPaths.push(finalDest);
-    } catch (err) {
-      return {
-        ok: false,
-        error: getFriendlyOpError(err),
-        createdPaths,
-        ...(createdPaths.length > 0 ? { undoRecord: { kind: 'copy', createdPaths } } : {}),
-      };
-    }
-  }
-
+  const outcome = await runTransfer(
+    operation,
+    entries,
+    resolvedDest,
+    conflictPolicy,
+    resolutions,
+    ctx
+  );
   return {
-    ok: true,
-    createdPaths,
-    ...(createdPaths.length > 0 ? { undoRecord: { kind: 'copy', createdPaths } } : {}),
+    ok: !outcome.error && !outcome.cancelled,
+    createdPaths: outcome.createdPaths,
+    ...(outcome.error ? { error: getFriendlyOpError(outcome.error) } : {}),
+    ...(outcome.cancelled ? { error: 'Cancelled.' } : {}),
+    ...(outcome.undoRecord ? { undoRecord: outcome.undoRecord } : {}),
   };
 }
 
-export async function moveItems(
+export function copyItems(
   sourcePaths: string[],
   destDir: string,
-  conflictPolicy: ConflictPolicy = 'ask'
+  conflictPolicy: ConflictPolicy = 'ask',
+  resolutions: ConflictResolutions = {},
+  ctx: TransferContext = {}
 ): Promise<TransferResult> {
-  if (!destDir || destDir === THIS_PC_PATH) {
-    return { ok: false, error: 'Cannot move items into This PC.', createdPaths: [] };
-  }
+  return transferItems('copy', sourcePaths, destDir, conflictPolicy, resolutions, ctx);
+}
 
-  const resolvedDest = path.resolve(destDir);
-  try {
-    const destStat = await fs.stat(resolvedDest);
-    if (!destStat.isDirectory()) {
-      return { ok: false, error: 'Destination path is not a folder.', createdPaths: [] };
-    }
-  } catch (err) {
-    return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
-  }
-
-  const sources = dedupeResolvedPaths(sourcePaths);
-  if (sources.length === 0) {
-    return { ok: true, createdPaths: [] };
-  }
-
-  interface PlannedMove {
-    src: string;
-    name: string;
-    destPath: string;
-  }
-
-  const plans: PlannedMove[] = [];
-  const conflicts: FileConflictItem[] = [];
-
-  for (const src of sources) {
-    let srcStat: Awaited<ReturnType<typeof fs.lstat>>;
-    try {
-      srcStat = await fs.lstat(src);
-    } catch (err) {
-      return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
-    }
-
-    if (pathsEqual(path.dirname(src), resolvedDest)) {
-      continue;
-    }
-
-    const name = path.basename(src);
-    const isDirectory = srcStat.isDirectory();
-    if (isDirectory && isSameOrDescendant(src, resolvedDest)) {
-      return {
-        ok: false,
-        error: `Cannot move "${name}" into itself or one of its subfolders.`,
-        createdPaths: [],
-      };
-    }
-
-    const destPath = path.join(resolvedDest, name);
-    const hasConflict = await pathExists(destPath);
-    if (hasConflict && conflictPolicy === 'ask') {
-      conflicts.push({ sourcePath: src, destPath, name, isDirectory });
-    }
-
-    plans.push({ src, name, destPath });
-  }
-
-  if (conflicts.length > 0) {
-    return {
-      ok: false,
-      error: 'One or more items already exist in the destination folder.',
-      createdPaths: [],
-      conflicts,
-    };
-  }
-
-  const createdPaths: string[] = [];
-  const moves: Array<{ fromPath: string; toPath: string }> = [];
-
-  for (const plan of plans) {
-    try {
-      let finalDest = plan.destPath;
-      if (await pathExists(finalDest)) {
-        if (conflictPolicy === 'skip') {
-          continue;
-        }
-        if (conflictPolicy === 'keepBoth') {
-          const copyName = await generateCopyName(resolvedDest, plan.name);
-          finalDest = path.join(resolvedDest, copyName);
-        } else if (conflictPolicy === 'replace') {
-          await fs.rm(finalDest, { recursive: true, force: true });
-        }
-      }
-
-      await moveEntry(plan.src, finalDest);
-      createdPaths.push(finalDest);
-      moves.push({ fromPath: plan.src, toPath: finalDest });
-    } catch (err) {
-      return {
-        ok: false,
-        error: getFriendlyOpError(err),
-        createdPaths,
-        ...(moves.length > 0 ? { undoRecord: { kind: 'move', moves } } : {}),
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    createdPaths,
-    ...(moves.length > 0 ? { undoRecord: { kind: 'move', moves } } : {}),
-  };
+export function moveItems(
+  sourcePaths: string[],
+  destDir: string,
+  conflictPolicy: ConflictPolicy = 'ask',
+  resolutions: ConflictResolutions = {},
+  ctx: TransferContext = {}
+): Promise<TransferResult> {
+  return transferItems('move', sourcePaths, destDir, conflictPolicy, resolutions, ctx);
 }
 
 export async function duplicateItems(sourcePaths: string[]): Promise<TransferResult> {
@@ -589,26 +425,31 @@ export async function duplicateItems(sourcePaths: string[]): Promise<TransferRes
   };
 }
 
-export async function trashItems(targetPaths: string[]): Promise<ActionResult> {
+export async function trashItems(targetPaths: string[]): Promise<TrashResult> {
   const targets = dedupeResolvedPaths(targetPaths);
   if (targets.length === 0) {
     return { ok: true };
   }
 
   const errors: string[] = [];
+  const items: TrashedItem[] = [];
   for (const target of targets) {
     if (isDriveRoot(target)) {
       errors.push(`Cannot move drive root "${target}" to Trash.`);
       continue;
     }
     try {
-      await trashItem(target);
+      items.push({ originalPath: target, trashedPath: await trashItem(target) });
     } catch (err) {
       errors.push(`${path.basename(target)}: ${getFriendlyOpError(err)}`);
     }
   }
 
-  return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true };
+  return {
+    ok: errors.length === 0,
+    ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+    ...(items.length > 0 ? { undoRecord: { kind: 'trash', items } } : {}),
+  };
 }
 
 export async function deleteItemsPermanent(targetPaths: string[]): Promise<ActionResult> {
@@ -633,61 +474,188 @@ export async function deleteItemsPermanent(targetPaths: string[]): Promise<Actio
   return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true };
 }
 
-export async function undoOperation(record: UndoRecord): Promise<ActionResult> {
-  const errors: string[] = [];
+const OCCUPIED = 'something else is now at its original location, so it was left where it is';
 
-  if (record.kind === 'create' || record.kind === 'copy') {
-    const targets = record.kind === 'create' ? record.paths : record.createdPaths;
-    for (const target of [...targets].reverse()) {
-      try {
-        await fs.rm(target, { recursive: true, force: true });
-      } catch (err) {
-        errors.push(`${path.basename(target)}: ${getFriendlyOpError(err)}`);
-      }
-    }
-    return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true };
-  }
-
-  if (record.kind === 'rename') {
+/** Puts replaced files back. Returns the ones that could not be restored. */
+async function restoreReplaced(replaced: ReplacedItem[], errors: string[]): Promise<ReplacedItem[]> {
+  const left: ReplacedItem[] = [];
+  for (const item of replaced) {
+    const name = path.basename(item.originalPath);
     try {
-      if (!(await pathExists(record.newPath))) {
-        return { ok: false, error: `Cannot undo rename: "${path.basename(record.newPath)}" no longer exists.` };
+      if (!(await pathExists(item.backupPath))) {
+        errors.push(`${name}: the replaced file is no longer available.`);
+        continue;
       }
-      const oldBase = path.basename(record.oldPath);
-      const newBase = path.basename(record.newPath);
-      const isCaseOnly = oldBase.toLowerCase() === newBase.toLowerCase();
-      if (await pathExists(record.oldPath)) {
-        if (!isCaseOnly) {
-          return { ok: false, error: `Cannot undo rename: "${oldBase}" already exists.` };
-        }
-        const newStat = await fs.lstat(record.newPath);
-        const oldStat = await fs.lstat(record.oldPath);
-        if (newStat.ino !== oldStat.ino || newStat.dev !== oldStat.dev) {
-          return { ok: false, error: `Cannot undo rename: "${oldBase}" already exists.` };
-        }
+      if (await pathExists(item.originalPath)) {
+        errors.push(`${name}: ${OCCUPIED}.`);
+        left.push(item);
+        continue;
       }
-      await renameWithCaseSafety(record.newPath, record.oldPath);
-      return { ok: true };
+      await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
+      await moveToFreePath(item.backupPath, item.originalPath);
+      await releaseBackup(item.backupPath);
     } catch (err) {
-      return { ok: false, error: getFriendlyOpError(err) };
+      errors.push(`${name}: ${getFriendlyOpError(err)}`);
+      left.push(item);
     }
   }
+  return left;
+}
 
-  if (record.kind === 'move') {
-    for (const move of [...record.moves].reverse()) {
-      try {
-        if (!(await pathExists(move.toPath))) {
-          errors.push(`"${path.basename(move.toPath)}" no longer exists.`);
-          continue;
+function undoResult(errors: string[], remainingRecord?: UndoRecord): UndoResult {
+  if (errors.length === 0) return { ok: true };
+  const shown = errors.slice(0, 3).join('; ');
+  const more = errors.length > 3 ? ` (+${errors.length - 3} more)` : '';
+  return { ok: false, error: `${shown}${more}`, ...(remainingRecord ? { remainingRecord } : {}) };
+}
+
+/** Undoing a create or copy uses the Recycle Bin, because the item may have been edited since. */
+async function undoCreated(
+  kind: 'create' | 'copy',
+  paths: string[],
+  replaced: ReplacedItem[]
+): Promise<UndoResult> {
+  const errors: string[] = [];
+  const left: string[] = [];
+  for (const target of [...paths].reverse()) {
+    try {
+      if (await pathExists(target)) await trashItem(target);
+    } catch (err) {
+      errors.push(`${path.basename(target)}: ${getFriendlyOpError(err)}`);
+      left.unshift(target);
+    }
+  }
+  const blocked = new Set(left.map(pathKey));
+  const waiting = replaced.filter((item) => blocked.has(pathKey(item.originalPath)));
+  const ready = replaced.filter((item) => !blocked.has(pathKey(item.originalPath)));
+  const notRestored = [...waiting, ...(await restoreReplaced(ready, errors))];
+  if (left.length === 0 && notRestored.length === 0) return undoResult(errors);
+  return undoResult(
+    errors,
+    kind === 'create'
+      ? { kind, paths: left }
+      : {
+          kind,
+          createdPaths: left,
+          ...(notRestored.length > 0 ? { replaced: notRestored } : {}),
         }
-        await fs.mkdir(path.dirname(move.fromPath), { recursive: true });
-        await moveEntry(move.toPath, move.fromPath);
-      } catch (err) {
-        errors.push(`${path.basename(move.toPath)}: ${getFriendlyOpError(err)}`);
+  );
+}
+
+async function undoMove(record: Extract<UndoRecord, { kind: 'move' }>): Promise<UndoResult> {
+  const errors: string[] = [];
+  const left: typeof record.moves = [];
+  for (const dir of record.removedDirs ?? []) {
+    await fs.mkdir(dir, { recursive: true }).catch(() => {});
+  }
+  for (const move of [...record.moves].reverse()) {
+    const name = path.basename(move.toPath);
+    try {
+      if (!(await pathExists(move.toPath))) {
+        errors.push(`"${name}" no longer exists.`);
+        continue;
+      }
+      if (await pathExists(move.fromPath)) {
+        errors.push(`${name}: ${OCCUPIED}.`);
+        left.unshift(move);
+        continue;
+      }
+      await fs.mkdir(path.dirname(move.fromPath), { recursive: true });
+      await moveToFreePath(move.toPath, move.fromPath);
+    } catch (err) {
+      errors.push(`${name}: ${getFriendlyOpError(err)}`);
+      left.unshift(move);
+    }
+  }
+  const blocked = new Set(left.map((move) => pathKey(move.toPath)));
+  const replaced = record.replaced ?? [];
+  const waiting = replaced.filter((item) => blocked.has(pathKey(item.originalPath)));
+  const ready = replaced.filter((item) => !blocked.has(pathKey(item.originalPath)));
+  const notRestored = [...waiting, ...(await restoreReplaced(ready, errors))];
+  const dirsLeft: string[] = [];
+  for (const dir of [...(record.createdDirs ?? [])].reverse()) {
+    // Not recursive: a folder that still holds something stays.
+    await fs.rmdir(dir).catch(() => dirsLeft.unshift(dir));
+  }
+  if (left.length === 0 && notRestored.length === 0) return undoResult(errors);
+  return undoResult(errors, {
+    kind: 'move',
+    moves: left,
+    ...(notRestored.length > 0 ? { replaced: notRestored } : {}),
+    ...(dirsLeft.length > 0 ? { createdDirs: dirsLeft } : {}),
+  });
+}
+
+async function undoTrash(items: TrashedItem[]): Promise<UndoResult> {
+  const errors: string[] = [];
+  const left: TrashedItem[] = [];
+  const unknown = items.filter((item) => item.trashedPath === null);
+  if (unknown.length > 0) {
+    errors.push(
+      "This delete can't be undone from here. Open the Recycle Bin to restore the items"
+    );
+  }
+  for (const item of items) {
+    if (item.trashedPath === null) continue;
+    const name = path.basename(item.originalPath);
+    try {
+      if (!(await pathExists(item.trashedPath))) {
+        errors.push(`"${name}" is no longer in the Recycle Bin.`);
+      } else if (await pathExists(item.originalPath)) {
+        errors.push(`${name}: ${OCCUPIED}.`);
+        left.push(item);
+      } else {
+        await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
+        await moveToFreePath(item.trashedPath, item.originalPath);
+      }
+    } catch (err) {
+      errors.push(`${name}: ${getFriendlyOpError(err)}`);
+      left.push(item);
+    }
+  }
+  return undoResult(errors, left.length > 0 ? { kind: 'trash', items: left } : undefined);
+}
+
+async function undoRename(record: Extract<UndoRecord, { kind: 'rename' }>): Promise<UndoResult> {
+  try {
+    if (!(await pathExists(record.newPath))) {
+      return { ok: false, error: `Cannot undo rename: "${path.basename(record.newPath)}" no longer exists.` };
+    }
+    const oldBase = path.basename(record.oldPath);
+    const newBase = path.basename(record.newPath);
+    const isCaseOnly = oldBase.toLowerCase() === newBase.toLowerCase();
+    if (await pathExists(record.oldPath)) {
+      if (!isCaseOnly) {
+        return { ok: false, error: `Cannot undo rename: "${oldBase}" already exists.` };
+      }
+      const newStat = await fs.lstat(record.newPath);
+      const oldStat = await fs.lstat(record.oldPath);
+      if (newStat.ino !== oldStat.ino || newStat.dev !== oldStat.dev) {
+        return { ok: false, error: `Cannot undo rename: "${oldBase}" already exists.` };
       }
     }
-    return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true };
-  }
+    await renameWithCaseSafety(record.newPath, record.oldPath);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: getFriendlyOpError(err) };
+}
+}
 
-  return { ok: false, error: 'Unsupported undo operation.' };
+export async function undoOperation(record: UndoRecord): Promise<UndoResult> {
+  switch (record.kind) {
+    case 'create':
+      return undoCreated('create', record.paths, []);
+    case 'copy':
+      return undoCreated('copy', record.createdPaths, record.replaced ?? []);
+    case 'rename':
+      return undoRename(record);
+    case 'move':
+      return undoMove(record);
+    case 'trash':
+      return undoTrash(record.items);
+    case 'irreversible':
+      return { ok: false, error: "A permanent delete can't be undone." };
+    default:
+      return { ok: false, error: 'Unsupported undo operation.' };
+  }
 }

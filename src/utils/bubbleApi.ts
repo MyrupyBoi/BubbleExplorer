@@ -2,6 +2,7 @@ import type {
   AppSettings,
   BubbleApi,
   ConflictPolicy,
+  ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
   UndoRecord,
@@ -97,10 +98,18 @@ export const bubbleApi: BubbleApi = {
   createFile: (parentPath: string, name: string, initialContent?: string) =>
     invoke('createFile', parentPath, name, initialContent),
   renameItem: (targetPath: string, newName: string) => invoke('renameItem', targetPath, newName),
-  copyItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-    invoke('copyItems', sourcePaths, destDir, conflictPolicy),
-  moveItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-    invoke('moveItems', sourcePaths, destDir, conflictPolicy),
+  copyItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
+  ) => invoke('copyItems', sourcePaths, destDir, conflictPolicy, resolutions),
+  moveItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy,
+    resolutions?: ConflictResolutions
+  ) => invoke('moveItems', sourcePaths, destDir, conflictPolicy, resolutions),
   duplicateItems: (sourcePaths: string[]) => invoke('duplicateItems', sourcePaths),
   trashItems: (targetPaths: string[]) => invoke('trashItems', targetPaths),
   deleteItemsPermanent: (targetPaths: string[]) => invoke('deleteItemsPermanent', targetPaths),

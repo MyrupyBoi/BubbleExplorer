@@ -14,7 +14,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { FileConflictItem, FsItem } from '../../shared/types';
+import type { ConflictResolutions, FileConflictItem, FsItem } from '../../shared/types';
+import { formatBytes, formatDateShort } from '../utils/sortAndFilter';
 
 const FORBIDDEN_WINDOWS_CHARS = /[<>:"/\\|?*]/;
 const RESERVED_DOS_NAMES = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
@@ -107,19 +108,6 @@ const FOCUSABLE_SELECTOR = [
   '[href]:not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
-
-function formatBytes(bytes?: number): string {
-  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx++;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIdx]}`;
-}
 
 function getStemRangeForName(name: string, isFile: boolean): [number, number] {
   if (!isFile) return [0, name.length];
@@ -616,14 +604,36 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
   );
 };
 
+type ConflictChoice = ConflictResolutions[string];
+
 export interface ConflictResolutionModalProps {
   conflicts: FileConflictItem[];
   operation: 'copy' | 'move';
-  onResolve: (policy: 'replace' | 'keepBoth' | 'skip') => void;
+  onResolve: (resolutions: ConflictResolutions) => void;
   onCancel: () => void;
 }
 
-const MAX_CONFLICT_PREVIEW = 8;
+const MAX_CONFLICT_ROWS = 200;
+
+const CONFLICT_CHOICES: Array<{ id: ConflictChoice; label: string; hint: string }> = [
+  { id: 'replace', label: 'Replace', hint: 'Use the incoming file. Undo brings the old one back' },
+  { id: 'keepBoth', label: 'Both', hint: 'Keep the existing file and add the incoming one as a copy' },
+  { id: 'skip', label: 'Skip', hint: 'Keep the existing file and leave the incoming one where it is' },
+];
+
+/** A folder can't replace a file (or the reverse), so those pairs are kept side by side. */
+function choiceFor(conflict: FileConflictItem, choice: ConflictChoice): ConflictChoice {
+  return choice === 'replace' && !conflict.canReplace ? 'keepBoth' : choice;
+}
+
+function describeVersion(sizeBytes?: number, modifiedMs?: number): string {
+  return [
+    sizeBytes === undefined ? null : formatBytes(sizeBytes),
+    modifiedMs === undefined ? null : formatDateShort(modifiedMs),
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
 
 export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = ({
   conflicts,
@@ -633,10 +643,19 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
 }) => {
   const titleId = useId();
   const keepBothRef = useRef<HTMLButtonElement | null>(null);
+  const [choices, setChoices] = useState<ConflictResolutions>({});
   const count = conflicts.length;
   const verb = operation === 'move' ? 'moving' : 'copying';
-  const visibleConflicts = conflicts.slice(0, MAX_CONFLICT_PREVIEW);
-  const remaining = Math.max(0, count - MAX_CONFLICT_PREVIEW);
+  const visibleConflicts = conflicts.slice(0, MAX_CONFLICT_ROWS);
+  const remaining = Math.max(0, count - MAX_CONFLICT_ROWS);
+  const canChooseEach = count > 1;
+  const allSuffix = canChooseEach ? ' All' : '';
+
+  const resolve = (pick: (conflict: FileConflictItem) => ConflictChoice) => {
+    onResolve(
+      Object.fromEntries(conflicts.map((c) => [c.destPath, choiceFor(c, pick(c))]))
+    );
+  };
 
   return (
     <DialogShell
@@ -655,7 +674,8 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
               {count === 1 ? '1 Name Conflict' : `${count} Name Conflicts`}
             </h2>
             <p className="modal-subtitle">
-              The destination already contains matching items while {verb}. Choose how to proceed.
+              {count === 1 ? 'This item already exists' : 'These items already exist'} where you are{' '}
+              {verb} to. Folders are merged, so nothing else there changes.
             </p>
           </div>
         </div>
@@ -673,32 +693,70 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
 
       <div className="modal-body dialog-body">
         <div className="dialog-item-list" role="list" aria-label="Conflicting items">
-          {visibleConflicts.map((conflict) => (
-            <div key={conflict.destPath} className="dialog-item-row" role="listitem">
-              <span className="dialog-item-icon" aria-hidden="true">
-                {conflict.isDirectory ? <Folder size={15} /> : <File size={15} />}
-              </span>
-              <span className="dialog-item-name" data-tooltip={conflict.destPath}>
-                {conflict.name}
-              </span>
-              <span className="dialog-item-meta">
-                {conflict.isDirectory ? 'Folder' : 'File'}
-              </span>
-            </div>
-          ))}
-          {remaining > 0 && <div className="dialog-item-more">+{remaining} more</div>}
+          {visibleConflicts.map((conflict) => {
+            const selected = choiceFor(conflict, choices[conflict.destPath] ?? 'keepBoth');
+            return (
+              <div key={conflict.destPath} className="dialog-item-row" role="listitem">
+                <span className="dialog-item-icon" aria-hidden="true">
+                  {conflict.isDirectory ? <Folder size={15} /> : <File size={15} />}
+                </span>
+                <span
+                  className="dialog-item-name"
+                  data-tooltip={conflict.displayPath}
+                  data-tooltip-detail={`Existing: ${describeVersion(conflict.destSizeBytes, conflict.destModifiedMs)} · Incoming: ${describeVersion(conflict.sourceSizeBytes, conflict.sourceModifiedMs)}`}
+                >
+                  {conflict.displayPath}
+                </span>
+                {canChooseEach ? (
+                  <span
+                    className="dialog-conflict-choices"
+                    role="radiogroup"
+                    aria-label={`Choice for ${conflict.displayPath}`}
+                  >
+                    {CONFLICT_CHOICES.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected === choice.id}
+                        className={`dialog-choice-btn${selected === choice.id ? ' is-active' : ''}`}
+                        disabled={choice.id === 'replace' && !conflict.canReplace}
+                        data-tooltip={choice.hint}
+                        onClick={() =>
+                          setChoices((prev) => ({ ...prev, [conflict.destPath]: choice.id }))
+                        }
+                      >
+                        {choice.label}
+                      </button>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="dialog-item-meta">
+                    {conflict.isDirectory ? 'Folder' : 'File'}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          {remaining > 0 && (
+            <div className="dialog-item-more">+{remaining} more, kept as both unless you pick an option for all</div>
+          )}
         </div>
 
         <div className="dialog-conflict-options">
           <button
             type="button"
             className="dialog-option-card is-danger-hover"
-            onClick={() => onResolve('replace')}
+            disabled={!conflicts.some((c) => c.canReplace)}
+            onClick={() => resolve(() => 'replace')}
           >
             <GitMerge size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
-              <strong>Replace Existing</strong>
-              <span>Overwrite conflicting destination {count === 1 ? 'item' : 'items'} with the incoming version.</span>
+              <strong>Replace{allSuffix || ' Existing'}</strong>
+              <span>
+                Use the incoming {count === 1 ? 'version' : 'versions'}. Undo brings the old{' '}
+                {count === 1 ? 'one' : 'ones'} back.
+              </span>
             </div>
           </button>
 
@@ -706,24 +764,26 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             ref={keepBothRef}
             type="button"
             className="dialog-option-card is-recommended"
-            onClick={() => onResolve('keepBoth')}
+            onClick={() => resolve(() => 'keepBoth')}
           >
             <Copy size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
               <strong>Keep Both</strong>
-              <span>Preserve existing files and save incoming {count === 1 ? 'item' : 'items'} with a &quot; - Copy&quot; suffix.</span>
+              <span>
+                Save the incoming {count === 1 ? 'item' : 'items'} with a &quot; - Copy&quot; suffix.
+              </span>
             </div>
           </button>
 
           <button
             type="button"
             className="dialog-option-card"
-            onClick={() => onResolve('skip')}
+            onClick={() => resolve(() => 'skip')}
           >
             <SkipForward size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
-              <strong>Skip Conflicts</strong>
-              <span>Leave existing items untouched and only finish non-conflicting transfers.</span>
+              <strong>Skip{allSuffix || ' Conflict'}</strong>
+              <span>Leave existing items untouched and finish everything else.</span>
             </div>
           </button>
         </div>
@@ -739,6 +799,16 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
         >
           Cancel
         </button>
+        {canChooseEach && (
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => resolve((c) => choices[c.destPath] ?? 'keepBoth')}
+            data-tooltip="Use the choice made for each item above"
+          >
+            Apply Choices
+          </button>
+        )}
       </div>
     </DialogShell>
   );

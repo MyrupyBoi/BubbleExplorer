@@ -16,6 +16,10 @@ Each item is marked with how it is known:
 
 `ROADMAP.md` marks the original 7 pillars as done. Those features exist, but the gaps below are not covered there.
 
+## Progress
+
+Each item below has a **Status** line: *done*, *done but untested on Windows*, or *blocked* with the reason. "Tested on Windows" means it ran on a `windows-latest` GitHub Actions runner (Windows Server), which is a disposable VM but not a Windows 10 or 11 desktop.
+
 ## Order of work
 
 | Phase | What | Why this order |
@@ -34,24 +38,29 @@ Do not ship the default-app toggle (1.4) before Phase 0 is finished.
 All are in `electron/fsOperations.ts`. Add a regression test for each in `tests/fsOperations.test.ts`.
 
 ### 0.1 Replacing a folder deletes its existing contents [reproduced]
+- **Status:** done. Folders merge, conflicts are per file, and files are staged then swapped in. Two related losses were also fixed: same-named sources overwriting each other, and a replace removing the folder that holds its own source.
 - **Now:** `replace` runs `fs.rm(finalDest, { recursive: true })` and then copies (line 417) or moves (line 533). Copying `Photos` over a `Photos` that contains `keep.txt` permanently deletes `keep.txt`. File Explorer merges the folders.
 - **Also:** the old item is deleted before the new one is written, so a failed copy (full disk, locked file) loses both.
 - **Change:** merge folders recursively and ask about conflicts per file. For files, write to a temporary name in the destination, then swap it in.
 - **Done when:** unrelated files in the destination survive, and a copy that fails midway leaves the original intact.
 
 ### 0.2 Undoing a create or copy permanently deletes the result [reproduced]
+- **Status:** done.
 - **Now:** line 639 onward uses `fs.rm`. Create a file, write in it, press Ctrl+Z, and the work is gone.
 - **Change:** send the items to the Recycle Bin.
 
 ### 0.3 Undoing a move overwrites newer files [reproduced]
+- **Status:** done. The undo is refused and stays available for when the path is free.
 - **Now:** line 684 moves the item back without checking whether something else now exists at the original path.
 - **Change:** refuse, or return a conflict, when the original path is occupied.
 
 ### 0.4 Undo does not bring back replaced items [reproduced]
+- **Status:** done. Replaced files are stashed on the same volume, restored on undo, and sent to the Recycle Bin at the next launch.
 - **Now:** undoing a copy that used Replace removes the copy, and the original is already gone.
 - **Change:** move replaced items to the Recycle Bin or a backup location recorded in the `UndoRecord`, and restore them on undo.
 
 ### 0.5 Undo for Recycle Bin deletes [code]
+- **Status:** interim message done: Ctrl+Z after a delete says it can't be undone. Restore works where the Recycle Bin location is known, and on Windows it needs the native helper.
 - **Now:** `trashItems` returns no `UndoRecord`, so Ctrl+Z after Delete undoes some *earlier* operation.
 - **Change:** support restore. Electron has no restore API, so this needs a shell helper (see "Native helper"). Until then, make Ctrl+Z after a delete say it can't be undone.
 

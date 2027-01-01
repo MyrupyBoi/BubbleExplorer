@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type {
   AppSettings,
   ConflictPolicy,
+  ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
   UndoRecord,
@@ -34,6 +35,7 @@ import {
 } from './fsService';
 import { detectInstalledIdes, launchIde, openTerminal, openWithDialog } from './ideService';
 import { getUserDataPath, writeClipboardText } from './platformShell';
+import { disposeStaleBackups } from './replacedBackups';
 import { searchDirectory } from './searchService';
 import { createDefaultSettings, loadSettings, saveSettings } from './settingsStore';
 
@@ -175,14 +177,24 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'fs:copy',
-    (_event, sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-      copyItems(sourcePaths, destDir, conflictPolicy)
+    (
+      _event,
+      sourcePaths: string[],
+      destDir: string,
+      conflictPolicy?: ConflictPolicy,
+      resolutions?: ConflictResolutions
+    ) => copyItems(sourcePaths, destDir, conflictPolicy, resolutions)
   );
 
   ipcMain.handle(
     'fs:move',
-    (_event, sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
-      moveItems(sourcePaths, destDir, conflictPolicy)
+    (
+      _event,
+      sourcePaths: string[],
+      destDir: string,
+      conflictPolicy?: ConflictPolicy,
+      resolutions?: ConflictResolutions
+    ) => moveItems(sourcePaths, destDir, conflictPolicy, resolutions)
   );
 
   ipcMain.handle('fs:duplicate', (_event, sourcePaths: string[]) => duplicateItems(sourcePaths));
@@ -267,6 +279,7 @@ app.whenReady().then(async () => {
     }
   }
 
+  await disposeStaleBackups().catch(() => {});
   registerIpcHandlers();
   createWindow();
 
