@@ -42,7 +42,7 @@ export interface SettingsModalProps {
   onClose: () => void;
 }
 
-const CATEGORIES: KeybindCategory[] = ['Navigation', 'Opening', 'View & App'];
+const CATEGORIES: KeybindCategory[] = ['Navigation', 'Opening', 'File Operations', 'View & App'];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,

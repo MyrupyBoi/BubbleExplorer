@@ -1,0 +1,325 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+export type KnownPathName =
+  | 'home'
+  | 'desktop'
+  | 'documents'
+  | 'downloads'
+  | 'pictures'
+  | 'music'
+  | 'videos';
+
+interface ElectronAppLike {
+  getPath: (name: string) => string;
+}
+
+interface ElectronShellLike {
+  openPath: (targetPath: string) => Promise<string>;
+  showItemInFolder: (targetPath: string) => void;
+  trashItem: (targetPath: string) => Promise<void>;
+}
+
+interface ElectronClipboardLike {
+  writeText: (text: string) => void;
+  readText: () => string;
+}
+
+interface ElectronMainModule {
+  app?: ElectronAppLike;
+  shell?: ElectronShellLike;
+  clipboard?: ElectronClipboardLike;
+}
+
+const KNOWN_SUBFOLDERS: Record<Exclude<KnownPathName, 'home'>, string> = {
+  desktop: 'Desktop',
+  documents: 'Documents',
+  downloads: 'Downloads',
+  pictures: 'Pictures',
+  music: 'Music',
+  videos: 'Videos',
+};
+
+let fallbackClipboardText = '';
+
+/**
+ * Safely resolves Electron main-process APIs at runtime.
+ * In plain Node.js, Vitest, or Vite, `require('electron')` resolves to the binary
+ * path string rather than an API object, so top-level ES imports must be avoided.
+ */
+function getElectronMain(): ElectronMainModule | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const loaded: unknown = require('electron');
+    if (typeof loaded === 'object' && loaded !== null) {
+      const mod = loaded as ElectronMainModule;
+      if (mod.app && typeof mod.app.getPath === 'function') {
+        return mod;
+      }
+    }
+  } catch {
+    // Not running inside Electron main process
+  }
+  return null;
+}
+
+/** Returns true when executing inside the Electron main process. */
+export function isElectronMainProcess(): boolean {
+  return getElectronMain() !== null;
+}
+
+/**
+ * Returns the persistent userData directory.
+ * Uses Electron's `app.getPath('userData')` when available, otherwise falls back
+ * to a platform-appropriate config directory or OS temp directory.
+ */
+export function getUserDataPath(): string {
+  const electron = getElectronMain();
+  if (electron?.app) {
+    try {
+      return electron.app.getPath('userData');
+    } catch {
+      // Fall through to Node fallback
+    }
+  }
+
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    return path.join(process.env.APPDATA, 'BubbleExplorer');
+  }
+
+  const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfig) {
+    return path.join(xdgConfig, 'BubbleExplorer');
+  }
+
+  try {
+    const home = os.homedir();
+    if (home) {
+      return path.join(home, '.config', 'BubbleExplorer');
+    }
+  } catch {
+    // Fall through to temp directory
+  }
+
+  return path.join(os.tmpdir(), 'bubble-explorer');
+}
+
+/**
+ * Resolves a standard OS user directory (`home`, `desktop`, `downloads`, etc.).
+ * Returns `null` if the directory cannot be determined or does not exist.
+ */
+export function getKnownPath(name: KnownPathName): string | null {
+  const electron = getElectronMain();
+  if (electron?.app) {
+    try {
+      const resolved = electron.app.getPath(name);
+      if (resolved && fs.existsSync(resolved)) {
+        return resolved;
+      }
+    } catch {
+      // Fall through to homedir probe
+    }
+  }
+
+  let home = '';
+  try {
+    home = os.homedir();
+  } catch {
+    return null;
+  }
+  if (!home) return null;
+
+  if (name === 'home') {
+    return fs.existsSync(home) ? home : null;
+  }
+
+  const candidate = path.join(home, KNOWN_SUBFOLDERS[name]);
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
+function spawnDetachedQuiet(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      let settled = false;
+      child.once('error', (err) => {
+        if (!settled) {
+          settled = true;
+          resolve(err.message);
+        }
+      });
+      child.once('spawn', () => {
+        if (!settled) {
+          settled = true;
+          child.unref();
+          resolve('');
+        }
+      });
+    } catch (err) {
+      resolve(err instanceof Error ? err.message : 'Unable to launch system handler.');
+    }
+  });
+}
+
+/**
+ * Opens a file or folder with the OS default application.
+ * Matches Electron `shell.openPath`: resolves to `""` on success, or an error string.
+ */
+export async function openPath(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const electron = getElectronMain();
+  if (electron?.shell && typeof electron.shell.openPath === 'function') {
+    return electron.shell.openPath(resolved);
+  }
+
+  try {
+    await fsp.access(resolved);
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Target path does not exist.';
+  }
+
+  if (process.platform === 'win32') {
+    return spawnDetachedQuiet('cmd.exe', ['/c', 'start', '', resolved]);
+  }
+  if (process.platform === 'darwin') {
+    return spawnDetachedQuiet('open', [resolved]);
+  }
+  return spawnDetachedQuiet('xdg-open', [resolved]);
+}
+
+/**
+ * Reveals an item inside the native OS file manager without throwing in Node environments.
+ */
+export function showItemInFolder(targetPath: string): void {
+  const resolved = path.resolve(targetPath);
+  const electron = getElectronMain();
+  if (electron?.shell && typeof electron.shell.showItemInFolder === 'function') {
+    electron.shell.showItemInFolder(resolved);
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    void spawnDetachedQuiet('explorer.exe', [`/select,${resolved}`]);
+  } else if (process.platform === 'darwin') {
+    void spawnDetachedQuiet('open', ['-R', resolved]);
+  } else {
+    void spawnDetachedQuiet('xdg-open', [path.dirname(resolved)]);
+  }
+}
+
+function resolveNodeTrashDir(): string {
+  const xdgData = process.env.XDG_DATA_HOME?.trim();
+  if (xdgData) {
+    return path.join(xdgData, 'Trash', 'files');
+  }
+  try {
+    const home = os.homedir();
+    if (home) {
+      return path.join(home, '.local', 'share', 'Trash', 'files');
+    }
+  } catch {
+    // Fall through to temp trash
+  }
+  return path.join(os.tmpdir(), 'bubble-explorer-trash');
+}
+
+function splitNameAndExt(fileName: string): { base: string; ext: string } {
+  const ext = path.extname(fileName);
+  if (!ext || ext === fileName) {
+    return { base: fileName, ext: '' };
+  }
+  return { base: fileName.slice(0, -ext.length), ext };
+}
+
+function pickUniqueTrashDestination(trashDir: string, originalName: string): string {
+  let candidate = path.join(trashDir, originalName);
+  if (!fs.existsSync(candidate)) {
+    return candidate;
+  }
+  const { base, ext } = splitNameAndExt(originalName);
+  const stamp = Date.now();
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(trashDir, `${base}-${stamp}-${counter}${ext}`);
+    counter += 1;
+  }
+  return candidate;
+}
+
+async function moveAcrossDevices(src: string, dest: string): Promise<void> {
+  await fsp.cp(src, dest, { recursive: true, force: false, errorOnExist: true });
+  await fsp.rm(src, { recursive: true, force: true });
+}
+
+/**
+ * Moves a file or folder to the OS Recycle Bin / Trash.
+ * In Node fallback environments, moves the item into `$XDG_DATA_HOME/Trash/files`,
+ * `~/.local/share/Trash/files`, or `os.tmpdir()/bubble-explorer-trash` with a unique suffix.
+ */
+export async function trashItem(targetPath: string): Promise<void> {
+  const resolved = path.resolve(targetPath);
+  const electron = getElectronMain();
+  if (electron?.shell && typeof electron.shell.trashItem === 'function') {
+    await electron.shell.trashItem(resolved);
+    return;
+  }
+
+  await fsp.lstat(resolved);
+
+  const primaryTrashDir = resolveNodeTrashDir();
+  const fallbackTrashDir = path.join(os.tmpdir(), 'bubble-explorer-trash');
+  const originalName = path.basename(resolved);
+
+  const attemptMoveInto = async (trashDir: string): Promise<void> => {
+    await fsp.mkdir(trashDir, { recursive: true });
+    const destination = pickUniqueTrashDestination(trashDir, originalName);
+    try {
+      await fsp.rename(resolved, destination);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'EXDEV') {
+        await moveAcrossDevices(resolved, destination);
+      } else {
+        throw err;
+      }
+    }
+  };
+
+  try {
+    await attemptMoveInto(primaryTrashDir);
+  } catch (err) {
+    if (primaryTrashDir === fallbackTrashDir) {
+      throw err;
+    }
+    await attemptMoveInto(fallbackTrashDir);
+  }
+}
+
+/**
+ * Writes text to the system clipboard in Electron, or stores it in memory in Node fallback.
+ */
+export async function writeClipboardText(text: string): Promise<void> {
+  fallbackClipboardText = text;
+  const electron = getElectronMain();
+  if (electron?.clipboard && typeof electron.clipboard.writeText === 'function') {
+    electron.clipboard.writeText(text);
+  }
+}
+
+/**
+ * Reads text from the system clipboard in Electron, or returns the last in-memory value in Node.
+ */
+export async function readClipboardText(): Promise<string> {
+  const electron = getElectronMain();
+  if (electron?.clipboard && typeof electron.clipboard.readText === 'function') {
+    return electron.clipboard.readText();
+  }
+  return fallbackClipboardText;
+}

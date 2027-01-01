@@ -4,12 +4,17 @@ import { ALL_KEYBIND_ACTIONS, cloneDefaultKeybinds } from '../shared/keybinds';
 import type {
   AnimationSpeed,
   AppSettings,
+  BreadcrumbItem,
   IdeConfig,
   ScrollSensitivity,
   ShiftEnterTarget,
+  SortDirection,
+  SortField,
+  ViewMode,
 } from '../shared/types';
 
 export const SETTINGS_VERSION = 1;
+export const MAX_RECENT_FOLDERS = 8;
 
 export function createDefaultSettings(): AppSettings {
   return {
@@ -25,6 +30,14 @@ export function createDefaultSettings(): AppSettings {
     scrollSensitivity: 'balanced',
     maxVisibleBubbles: 10,
     animationSpeed: 'normal',
+    defaultViewMode: 'orbit',
+    sortBy: 'name',
+    sortDirection: 'asc',
+    showPreviewPane: false,
+    showQuickAccess: true,
+    showStatusBar: true,
+    pinnedFolders: [],
+    recentFolders: [],
   };
 }
 
@@ -33,6 +46,9 @@ export const DEFAULT_SETTINGS: AppSettings = createDefaultSettings();
 const VALID_SHIFT_TARGETS = new Set<ShiftEnterTarget>(['focused', 'current']);
 const VALID_SCROLL_SENSITIVITIES = new Set<ScrollSensitivity>(['snappy', 'balanced', 'smooth']);
 const VALID_ANIMATION_SPEEDS = new Set<AnimationSpeed>(['normal', 'fast', 'reduced']);
+const VALID_VIEW_MODES = new Set<ViewMode>(['orbit', 'details', 'grid']);
+const VALID_SORT_FIELDS = new Set<SortField>(['name', 'modified', 'size', 'type']);
+const VALID_SORT_DIRECTIONS = new Set<SortDirection>(['asc', 'desc']);
 
 function sanitizeCustomIde(raw: unknown): IdeConfig | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -52,6 +68,32 @@ function sanitizeCustomIde(raw: unknown): IdeConfig | null {
     argsTemplate: argsTemplate.length > 0 ? argsTemplate : ['{path}'],
     isCustom: true,
   };
+}
+
+function sanitizeFolderList(raw: unknown, maxItems?: number): BreadcrumbItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: BreadcrumbItem[] = [];
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.label !== 'string' || typeof obj.path !== 'string') continue;
+    const label = obj.label.trim();
+    const folderPath = obj.path.trim();
+    if (!label || !folderPath) continue;
+
+    const dedupeKey = folderPath.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    result.push({ label, path: folderPath });
+    if (typeof maxItems === 'number' && result.length >= maxItems) {
+      break;
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -119,6 +161,28 @@ export function mergeWithDefaults(raw: unknown): AppSettings {
       VALID_ANIMATION_SPEEDS.has(obj.animationSpeed as AnimationSpeed)
         ? (obj.animationSpeed as AnimationSpeed)
         : defaults.animationSpeed,
+    defaultViewMode:
+      typeof obj.defaultViewMode === 'string' &&
+      VALID_VIEW_MODES.has(obj.defaultViewMode as ViewMode)
+        ? (obj.defaultViewMode as ViewMode)
+        : defaults.defaultViewMode,
+    sortBy:
+      typeof obj.sortBy === 'string' && VALID_SORT_FIELDS.has(obj.sortBy as SortField)
+        ? (obj.sortBy as SortField)
+        : defaults.sortBy,
+    sortDirection:
+      typeof obj.sortDirection === 'string' &&
+      VALID_SORT_DIRECTIONS.has(obj.sortDirection as SortDirection)
+        ? (obj.sortDirection as SortDirection)
+        : defaults.sortDirection,
+    showPreviewPane:
+      typeof obj.showPreviewPane === 'boolean' ? obj.showPreviewPane : defaults.showPreviewPane,
+    showQuickAccess:
+      typeof obj.showQuickAccess === 'boolean' ? obj.showQuickAccess : defaults.showQuickAccess,
+    showStatusBar:
+      typeof obj.showStatusBar === 'boolean' ? obj.showStatusBar : defaults.showStatusBar,
+    pinnedFolders: sanitizeFolderList(obj.pinnedFolders),
+    recentFolders: sanitizeFolderList(obj.recentFolders, MAX_RECENT_FOLDERS),
   };
 }
 

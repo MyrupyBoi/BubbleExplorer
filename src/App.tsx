@@ -22,6 +22,14 @@ const FALLBACK_SETTINGS: AppSettings = {
   scrollSensitivity: 'balanced',
   maxVisibleBubbles: 10,
   animationSpeed: 'normal',
+  defaultViewMode: 'orbit',
+  sortBy: 'name',
+  sortDirection: 'asc',
+  showPreviewPane: false,
+  showQuickAccess: true,
+  showStatusBar: true,
+  pinnedFolders: [],
+  recentFolders: [],
 };
 
 export const App: React.FC = () => {

@@ -19,7 +19,10 @@ export interface FsItem {
   extension?: string;
   sizeBytes?: number;
   modifiedMs?: number;
+  createdMs?: number;
   isHidden?: boolean;
+  isReadOnly?: boolean;
+  isSymlink?: boolean;
   driveMeta?: DriveMeta;
 }
 
@@ -37,6 +40,10 @@ export interface DirectoryListing {
   error?: string;
 }
 
+export type ViewMode = 'orbit' | 'details' | 'grid';
+export type SortField = 'name' | 'modified' | 'size' | 'type';
+export type SortDirection = 'asc' | 'desc';
+
 export type KeybindAction =
   | 'scrollNext'
   | 'scrollPrev'
@@ -50,9 +57,39 @@ export type KeybindAction =
   | 'toggleFoldersOnly'
   | 'toggleHidden'
   | 'quickFilter'
-  | 'openSettings';
+  | 'openSettings'
+  | 'navHistoryBack'
+  | 'navHistoryForward'
+  | 'focusAddressBar'
+  | 'refreshDir'
+  | 'newTab'
+  | 'closeTab'
+  | 'nextTab'
+  | 'prevTab'
+  | 'newFolder'
+  | 'newFile'
+  | 'renameItem'
+  | 'copyItems'
+  | 'cutItems'
+  | 'pasteItems'
+  | 'duplicateItems'
+  | 'copyPath'
+  | 'trashItems'
+  | 'deletePermanent'
+  | 'undoAction'
+  | 'selectAll'
+  | 'toggleSelectFocused'
+  | 'compressZip'
+  | 'showProperties'
+  | 'openTerminal'
+  | 'deepSearch'
+  | 'togglePreview'
+  | 'toggleQuickAccess'
+  | 'viewOrbit'
+  | 'viewDetails'
+  | 'viewGrid';
 
-export type KeybindCategory = 'Navigation' | 'Opening' | 'View & App';
+export type KeybindCategory = 'Navigation' | 'Opening' | 'File Operations' | 'View & App';
 
 export type ConflictGroup = 'global' | 'folder' | 'file';
 
@@ -91,6 +128,14 @@ export interface AppSettings {
   scrollSensitivity: ScrollSensitivity;
   maxVisibleBubbles: number;
   animationSpeed: AnimationSpeed;
+  defaultViewMode: ViewMode;
+  sortBy: SortField;
+  sortDirection: SortDirection;
+  showPreviewPane: boolean;
+  showQuickAccess: boolean;
+  showStatusBar: boolean;
+  pinnedFolders: BreadcrumbItem[];
+  recentFolders: BreadcrumbItem[];
 }
 
 export interface ActionResult {
@@ -101,6 +146,89 @@ export interface ActionResult {
 export interface ListDirectoryOptions {
   foldersOnly: boolean;
   showHidden: boolean;
+}
+
+export type ConflictPolicy = 'ask' | 'replace' | 'keepBoth' | 'skip';
+
+export interface FileConflictItem {
+  sourcePath: string;
+  destPath: string;
+  name: string;
+  isDirectory: boolean;
+}
+
+export type UndoRecord =
+  | { kind: 'create'; paths: string[] }
+  | { kind: 'rename'; oldPath: string; newPath: string }
+  | { kind: 'copy'; createdPaths: string[] }
+  | { kind: 'move'; moves: Array<{ fromPath: string; toPath: string }> };
+
+export interface TransferResult {
+  ok: boolean;
+  error?: string;
+  createdPaths: string[];
+  conflicts?: FileConflictItem[];
+  undoRecord?: UndoRecord;
+}
+
+export interface KnownFolderEntry {
+  id: string;
+  label: string;
+  path: string;
+  icon:
+    | 'thispc'
+    | 'home'
+    | 'desktop'
+    | 'downloads'
+    | 'documents'
+    | 'pictures'
+    | 'music'
+    | 'videos'
+    | 'trash';
+}
+
+export interface FilePreviewData {
+  ok: boolean;
+  kind: 'text' | 'image' | 'archive' | 'binary' | 'folder' | 'drive' | 'error';
+  text?: string;
+  truncated?: boolean;
+  dataUrl?: string;
+  mimeType?: string;
+  archiveEntries?: Array<{ path: string; sizeBytes: number; isDirectory: boolean }>;
+  childCount?: number;
+  error?: string;
+}
+
+export interface ItemProperties {
+  name: string;
+  path: string;
+  kind: FsItemKind;
+  extension?: string;
+  sizeBytes: number;
+  fileCount?: number;
+  folderCount?: number;
+  createdMs?: number;
+  modifiedMs?: number;
+  accessedMs?: number;
+  isReadOnly: boolean;
+  isHidden: boolean;
+  isSymlink: boolean;
+  driveMeta?: DriveMeta;
+}
+
+export interface SearchQueryOptions {
+  rootPath: string;
+  query: string;
+  showHidden: boolean;
+  foldersOnly: boolean;
+  maxResults?: number;
+}
+
+export interface SearchResult {
+  ok: boolean;
+  matches: FsItem[];
+  truncated: boolean;
+  error?: string;
 }
 
 export interface BubbleApi {
@@ -114,4 +242,42 @@ export interface BubbleApi {
   saveSettings: (settings: AppSettings) => Promise<AppSettings>;
   resetSettings: () => Promise<AppSettings>;
   minimizeWindow: () => Promise<void>;
+  resolvePathInput: (rawInput: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
+  getKnownFolders: () => Promise<KnownFolderEntry[]>;
+  createFolder: (parentPath: string, name: string) => Promise<TransferResult>;
+  createFile: (
+    parentPath: string,
+    name: string,
+    initialContent?: string
+  ) => Promise<TransferResult>;
+  renameItem: (targetPath: string, newName: string) => Promise<TransferResult>;
+  copyItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy
+  ) => Promise<TransferResult>;
+  moveItems: (
+    sourcePaths: string[],
+    destDir: string,
+    conflictPolicy?: ConflictPolicy
+  ) => Promise<TransferResult>;
+  duplicateItems: (sourcePaths: string[]) => Promise<TransferResult>;
+  trashItems: (targetPaths: string[]) => Promise<ActionResult>;
+  deleteItemsPermanent: (targetPaths: string[]) => Promise<ActionResult>;
+  undoOperation: (record: UndoRecord) => Promise<ActionResult>;
+  compressToZip: (sourcePaths: string[], destZipPath?: string) => Promise<TransferResult>;
+  extractZip: (zipPath: string, destDir?: string) => Promise<TransferResult>;
+  readFilePreview: (targetPath: string) => Promise<FilePreviewData>;
+  getItemProperties: (
+    targetPath: string
+  ) => Promise<{ ok: boolean; properties?: ItemProperties; error?: string }>;
+  computeChecksum: (filePath: string) => Promise<{ ok: boolean; sha256?: string; error?: string }>;
+  setReadOnly: (targetPath: string, readOnly: boolean) => Promise<ActionResult>;
+  searchDirectory: (options: SearchQueryOptions) => Promise<SearchResult>;
+  openTerminal: (targetPath: string) => Promise<ActionResult>;
+  openWithDialog: (filePath: string) => Promise<ActionResult>;
+  openRecycleBin: () => Promise<ActionResult>;
+  writeClipboardText: (text: string) => Promise<ActionResult>;
+  watchDirectory: (targetPath: string) => Promise<void>;
+  onDirectoryChanged: (callback: (changedPath: string) => void) => () => void;
 }

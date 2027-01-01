@@ -1,5 +1,12 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import type { AppSettings, BubbleApi, ListDirectoryOptions } from '../shared/types';
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type {
+  AppSettings,
+  BubbleApi,
+  ConflictPolicy,
+  ListDirectoryOptions,
+  SearchQueryOptions,
+  UndoRecord,
+} from '../shared/types';
 
 const api: BubbleApi = {
   listDirectory: (targetPath: string, options: ListDirectoryOptions) =>
@@ -13,6 +20,47 @@ const api: BubbleApi = {
   saveSettings: (settings: AppSettings) => ipcRenderer.invoke('settings:save', settings),
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  resolvePathInput: (rawInput: string) => ipcRenderer.invoke('fs:resolvePath', rawInput),
+  getKnownFolders: () => ipcRenderer.invoke('fs:knownFolders'),
+  createFolder: (parentPath: string, name: string) =>
+    ipcRenderer.invoke('fs:createFolder', parentPath, name),
+  createFile: (parentPath: string, name: string, initialContent?: string) =>
+    ipcRenderer.invoke('fs:createFile', parentPath, name, initialContent),
+  renameItem: (targetPath: string, newName: string) =>
+    ipcRenderer.invoke('fs:rename', targetPath, newName),
+  copyItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
+    ipcRenderer.invoke('fs:copy', sourcePaths, destDir, conflictPolicy),
+  moveItems: (sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
+    ipcRenderer.invoke('fs:move', sourcePaths, destDir, conflictPolicy),
+  duplicateItems: (sourcePaths: string[]) => ipcRenderer.invoke('fs:duplicate', sourcePaths),
+  trashItems: (targetPaths: string[]) => ipcRenderer.invoke('fs:trash', targetPaths),
+  deleteItemsPermanent: (targetPaths: string[]) =>
+    ipcRenderer.invoke('fs:deletePermanent', targetPaths),
+  undoOperation: (record: UndoRecord) => ipcRenderer.invoke('fs:undo', record),
+  compressToZip: (sourcePaths: string[], destZipPath?: string) =>
+    ipcRenderer.invoke('fs:compressZip', sourcePaths, destZipPath),
+  extractZip: (zipPath: string, destDir?: string) =>
+    ipcRenderer.invoke('fs:extractZip', zipPath, destDir),
+  readFilePreview: (targetPath: string) => ipcRenderer.invoke('fs:preview', targetPath),
+  getItemProperties: (targetPath: string) => ipcRenderer.invoke('fs:properties', targetPath),
+  computeChecksum: (filePath: string) => ipcRenderer.invoke('fs:checksum', filePath),
+  setReadOnly: (targetPath: string, readOnly: boolean) =>
+    ipcRenderer.invoke('fs:setReadOnly', targetPath, readOnly),
+  searchDirectory: (options: SearchQueryOptions) => ipcRenderer.invoke('fs:search', options),
+  openTerminal: (targetPath: string) => ipcRenderer.invoke('shell:openTerminal', targetPath),
+  openWithDialog: (filePath: string) => ipcRenderer.invoke('shell:openWith', filePath),
+  openRecycleBin: () => ipcRenderer.invoke('shell:openRecycleBin'),
+  writeClipboardText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
+  watchDirectory: (targetPath: string) => ipcRenderer.invoke('fs:watch', targetPath),
+  onDirectoryChanged: (callback: (changedPath: string) => void) => {
+    const listener = (_event: IpcRendererEvent, changedPath: string) => {
+      callback(changedPath);
+    };
+    ipcRenderer.on('fs:changed', listener);
+    return () => {
+      ipcRenderer.removeListener('fs:changed', listener);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld('bubbleApi', api);
