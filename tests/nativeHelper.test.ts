@@ -192,4 +192,42 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
     await run({ operation: 'newFolder', paths: [to], name: 'made' });
     expect((await fs.readdir(to)).sort()).toEqual(['b.txt', 'made']);
   }, 30_000);
+
+  // These open real menus and windows, which would get in the way on someone's own computer.
+  describe.runIf(process.env.CI)('windows of its own', () => {
+    const powershell = (script: string): string =>
+      execFileSync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+        encoding: 'utf8',
+      }).trim();
+    const until = async (check: () => boolean, what: string): Promise<void> => {
+      for (const end = Date.now() + 15_000; Date.now() < end; ) {
+        if (check()) return;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      throw new Error(`Timed out waiting for ${what}`);
+    };
+    const helperTitles = (): string =>
+      powershell('(Get-Process bubble-helper -ErrorAction SilentlyContinue).MainWindowTitle');
+
+    it('shows the Windows menu and reports that it was closed', async () => {
+      const file = await write('menu.txt');
+      for (const args of [{ paths: [file] }, { paths: [dir], background: true }]) {
+        let shown = (): void => {};
+        const opened = new Promise<void>((resolve) => (shown = resolve));
+        const result = callIsolatedHelper('shellMenu', args, { onEvent: shown, timeoutMs: 25_000 });
+        await Promise.race([opened, result]);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{ESC}{ESC}')");
+        expect(await result).toEqual({});
+      }
+    }, 60_000);
+
+    it('opens the Windows Properties dialog and stays until it is closed', async () => {
+      const file = await write('props file.txt');
+      expect(await callIsolatedHelper('verb', { paths: [file], verb: 'properties' })).toBe(true);
+      await until(() => helperTitles().includes('props file'), 'the dialog');
+      powershell('Get-Process bubble-helper | ForEach-Object { [void]$_.CloseMainWindow() }');
+      await until(() => !helperTitles().includes('props file'), 'the dialog to close');
+    }, 60_000);
+  });
 });

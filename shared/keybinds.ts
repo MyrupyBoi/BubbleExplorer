@@ -34,6 +34,7 @@ export const DEFAULT_KEYBINDS: Record<KeybindAction, string[]> = {
   refreshDir: ['F5', 'Ctrl+R'],
   newTab: ['Ctrl+T'],
   newWindow: ['Ctrl+Alt+N'],
+  showMoreOptions: ['Shift+F10'],
   closeTab: ['Ctrl+W'],
   nextTab: ['Ctrl+Tab'],
   prevTab: ['Ctrl+Shift+Tab'],
@@ -131,6 +132,13 @@ export const KEYBIND_ACTION_META: KeybindActionMeta[] = [
     label: 'New Window',
     description: 'Open another window at the current folder.',
     category: 'Navigation',
+    conflictGroup: 'global',
+  },
+  {
+    action: 'showMoreOptions',
+    label: 'Windows Menu',
+    description: 'Open the full Windows context menu, with entries from other programs.',
+    category: 'File Operations',
     conflictGroup: 'global',
   },
   {

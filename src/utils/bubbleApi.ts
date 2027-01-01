@@ -6,6 +6,7 @@ import type {
   ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
+  ShellVerb,
   UndoRecord,
 } from '../../shared/types';
 
@@ -150,6 +151,9 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  createShortcuts: (targetPaths: string[]) => invoke('createShortcuts', targetPaths),
+  runShellVerb: (paths: string[], verb: ShellVerb) => invoke('runShellVerb', paths, verb),
+  showShellMenu: (paths: string[], isBackground?: boolean) => invoke('showShellMenu', paths, isBackground),
   pasteClipboardImage: (destDir: string) => invoke('pasteClipboardImage', destDir),
   clearClipboardFiles: (token: number) => invoke('clearClipboardFiles', token),
   writeClipboardFiles: (paths: string[], mode: ClipboardMode) => invoke('writeClipboardFiles', paths, mode),

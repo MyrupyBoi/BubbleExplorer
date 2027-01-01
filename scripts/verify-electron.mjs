@@ -168,7 +168,9 @@ try {
 
   await check('files dropped from other programs are copied into the folder', async () => {
     const other = app.windows()[1];
-    const dropped = path.join(makeDir('elsewhere'), 'dropped file.txt');
+    // The simulated drag can't carry other than plain file names.
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'bubble-drop-'));
+    const dropped = path.join(elsewhere, 'dropped file.txt');
     fs.writeFileSync(dropped, 'dropped');
     // The browser's own drag events, as if the system had delivered the file.
     const cdp = await other.context().newCDPSession(other);
@@ -187,6 +189,7 @@ try {
     await until(() => fs.existsSync(path.join(second, 'web.txt')), 'the dropped contents');
     assert.equal(fs.readFileSync(path.join(second, 'web.txt'), 'utf8'), 'from the web');
     assert.ok(fs.existsSync(dropped), 'the original stays');
+    fs.rmSync(elsewhere, { recursive: true });
   });
   await app.close();
 

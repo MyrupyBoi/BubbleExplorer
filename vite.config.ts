@@ -48,6 +48,7 @@ import {
   writeClipboardFiles,
 } from './electron/fileClipboard';
 import { getUserDataPath, writeClipboardText } from './electron/platformShell';
+import { createShortcuts } from './electron/shellService';
 import { disposeStaleBackups } from './electron/replacedBackups';
 import { searchDirectory } from './electron/searchService';
 import { createDefaultSettings, loadSettings, saveSettings } from './electron/settingsStore';
@@ -96,6 +97,8 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(body);
 }
+
+const NEEDS_DESKTOP_APP = { ok: false, error: 'This needs the desktop app.' };
 
 function createBubbleDevApiPlugin(): Plugin {
   const settingsFilePath = path.join(getUserDataPath(), 'settings.json');
@@ -181,12 +184,15 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    createShortcuts: (args) => createShortcuts(args[0] as string[]),
+    runShellVerb: () => NEEDS_DESKTOP_APP,
+    showShellMenu: () => NEEDS_DESKTOP_APP,
     pasteClipboardImage: (args) => pasteClipboardImage(args[0] as string),
     clearClipboardFiles: (args) => clearClipboardFiles(args[0] as number),
     writeClipboardFiles: (args) =>
       writeClipboardFiles(args[0] as string[], args[1] as ClipboardMode),
     readClipboardFiles: () => readClipboardFiles(),
-    saveNewFile: () => ({ ok: false, error: 'This needs the desktop app.', createdPaths: [] }),
+    saveNewFile: () => ({ ...NEEDS_DESKTOP_APP, createdPaths: [] }),
     startDrag: () => undefined,
     getFileManagerStatus: () => ({ supported: false, state: 'off' }),
     setFileManagerEnabled: () => ({

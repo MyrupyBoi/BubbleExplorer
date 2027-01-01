@@ -46,6 +46,7 @@ const ORDERED_ACTIONS: KeybindAction[] = [
   'focusAddressBar',
   'refreshDir',
   'newWindow',
+  'showMoreOptions',
   'newTab',
   'closeTab',
   'newFile',

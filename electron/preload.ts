@@ -7,6 +7,7 @@ import type {
   ConflictResolutions,
   ListDirectoryOptions,
   SearchQueryOptions,
+  ShellVerb,
   UndoRecord,
 } from '../shared/types';
 
@@ -77,6 +78,9 @@ const api: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('settings:changed', callback),
   getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
   setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
+  createShortcuts: (targetPaths: string[]) => ipcRenderer.invoke('fs:createShortcuts', targetPaths),
+  runShellVerb: (paths: string[], verb: ShellVerb) => ipcRenderer.invoke('shell:verb', paths, verb),
+  showShellMenu: (paths: string[], isBackground?: boolean) => ipcRenderer.invoke('shell:menu', paths, isBackground),
   pasteClipboardImage: (destDir: string) => ipcRenderer.invoke('clipboard:pasteImage', destDir),
   clearClipboardFiles: (token: number) => ipcRenderer.invoke('clipboard:clearFiles', token),
   writeClipboardFiles: (paths: string[], mode: ClipboardMode) => ipcRenderer.invoke('clipboard:writeFiles', paths, mode),

@@ -23,6 +23,7 @@ interface ElectronShellLike {
   showItemInFolder: (targetPath: string) => void;
   trashItem: (targetPath: string) => Promise<void>;
   readShortcutLink?: (shortcutPath: string) => { target: string };
+  writeShortcutLink?: (shortcutPath: string, operation: 'create', options: { target: string; cwd?: string }) => boolean;
 }
 
 interface ElectronClipboardLike {
@@ -209,6 +210,14 @@ export async function openPath(targetPath: string): Promise<string> {
 export function openInFileExplorer(target: string, select = false): Promise<string> {
   const explorer = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
   return spawnDetachedQuiet(explorer, [`${select ? '/select,' : ''}"${target}"`], true);
+}
+
+export function writeShortcutLink(linkPath: string, target: string): void {
+  const write = getElectronMain()?.shell?.writeShortcutLink;
+  if (!write) throw new Error('Shortcuts need the desktop app.');
+  if (!write(linkPath, 'create', { target, cwd: path.dirname(target) })) {
+    throw new Error(`Windows could not create "${path.basename(linkPath)}".`);
+  }
 }
 
 /** The folder a `.lnk` shortcut points to, or `null` for other files and broken shortcuts. */

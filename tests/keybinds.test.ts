@@ -11,8 +11,8 @@ import {
 } from '../shared/keybinds';
 
 describe('keybinds', () => {
-  it('registers all 44 actions with defaults', () => {
-    expect(ALL_KEYBIND_ACTIONS).toHaveLength(44);
+  it('registers all 45 actions with defaults', () => {
+    expect(ALL_KEYBIND_ACTIONS).toHaveLength(45);
     for (const action of ALL_KEYBIND_ACTIONS) {
       expect(DEFAULT_KEYBINDS[action].length).toBeGreaterThan(0);
     }
@@ -91,7 +91,7 @@ describe('keybinds', () => {
     expect(matchesBinding('Ctrl+3', DEFAULT_KEYBINDS.viewGrid)).toBe(true);
   });
 
-  it('has zero conflicts across all 44 default actions (disjoint openFolder + openFile share Enter)', () => {
+  it('has zero conflicts across all 45 default actions (disjoint openFolder + openFile share Enter)', () => {
     const conflicts = findKeybindConflicts(cloneDefaultKeybinds());
     expect(Object.keys(conflicts)).toHaveLength(0);
   });

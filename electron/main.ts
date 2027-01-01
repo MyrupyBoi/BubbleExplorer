@@ -5,6 +5,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  session,
   type IpcMainInvokeEvent,
   type NativeImage,
   type WebContents,
@@ -18,6 +19,7 @@ import {
   type LaunchTarget,
   type ListDirectoryOptions,
   type SearchQueryOptions,
+  type ShellVerb,
   type UndoRecord,
 } from '../shared/types';
 import { compressToZip, extractZip, listZipEntries } from './archiveService';
@@ -64,6 +66,7 @@ import { callIsolatedHelper, hasHelper } from './nativeHelper';
 import { getUserDataPath, writeClipboardText } from './platformShell';
 import { disposeStaleBackups } from './replacedBackups';
 import { searchDirectory } from './searchService';
+import { createShortcuts, runShellVerb, showShellMenu } from './shellService';
 import {
   createDefaultSettings,
   loadSettings,
@@ -148,6 +151,13 @@ function windowFor(event: IpcMainInvokeEvent): ExplorerWindow | undefined {
   return windows.get(event.sender.id);
 }
 
+/** The window as a number, so that Windows dialogs from the helper can belong to it. */
+function hwndOf(entry: ExplorerWindow | undefined): number {
+  if (!entry || entry.win.isDestroyed()) return 0;
+  const handle = entry.win.getNativeWindowHandle();
+  return handle.length >= 8 ? Number(handle.readBigInt64LE()) : handle.readInt32LE();
+}
+
 function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
   const anchor = lastFocusedId === null ? undefined : windows.get(lastFocusedId)?.win;
   const [x, y] = anchor && !anchor.isMaximized() ? anchor.getPosition() : [];
@@ -216,8 +226,7 @@ function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
  */
 function answerShowInFolder(entry: ExplorerWindow, targets: LaunchTarget[]): void {
   if (!hasHelper()) return;
-  const handle = entry.win.getNativeWindowHandle();
-  const hwnd = handle.length >= 8 ? Number(handle.readBigInt64LE()) : handle.readInt32LE();
+  const hwnd = hwndOf(entry);
   for (const target of targets) {
     if (target.path === THIS_PC_PATH || target.focusPath) continue;
     const request = { path: target.path, hwnd, timeoutMs: 3000 };
@@ -362,6 +371,16 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('clipboard:pasteImage', (_event, destDir: string) => pasteClipboardImage(destDir));
 
+  ipcMain.handle('shell:menu', (event, paths: string[], isBackground = false) =>
+    showShellMenu(paths, isBackground, hwndOf(windowFor(event)))
+  );
+
+  ipcMain.handle('shell:verb', (event, paths: string[], verb: ShellVerb) =>
+    runShellVerb(paths, verb, hwndOf(windowFor(event)))
+  );
+
+  ipcMain.handle('fs:createShortcuts', (_event, targetPaths: string[]) => createShortcuts(targetPaths));
+
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 
   ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
@@ -464,6 +483,8 @@ function registerIpcHandlers(): void {
 async function start(): Promise<void> {
   app.setAppUserModelId(APP_ID);
   await app.whenReady();
+  // Otherwise Chromium downloads spell-check dictionaries.
+  session.defaultSession.setSpellCheckerEnabled(false);
   const loaded = loadSettings(getSettingsPath());
   currentSettings = loaded.settings;
   registerIpcHandlers();

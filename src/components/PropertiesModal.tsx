@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
+  AppWindow,
   AlertCircle,
   Check,
   Copy,
@@ -30,6 +31,8 @@ export interface PropertiesModalProps {
   onToggleReadOnly: (next: boolean) => void;
   onCopyPath: (path: string) => void;
   onRevealInExplorer: (path: string) => void;
+  /** Opens the Windows dialog, with Security, Sharing and Previous Versions. Windows only. */
+  onOpenWindowsProperties?: (path: string) => void;
   onClose: () => void;
 }
 
@@ -134,6 +137,7 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
   onToggleReadOnly,
   onCopyPath,
   onRevealInExplorer,
+  onOpenWindowsProperties,
   onClose,
 }) => {
   const titleId = useId();
@@ -461,6 +465,17 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
             <ExternalLink size={14} />
             <span>Reveal in Explorer</span>
           </button>
+          {onOpenWindowsProperties && (
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => onOpenWindowsProperties(displayPath)}
+              data-tooltip="Security, Sharing, Previous Versions and Details"
+            >
+              <AppWindow size={14} />
+              <span>Windows Properties</span>
+            </button>
+          )}
           <button
             type="button"
             className="primary-btn"

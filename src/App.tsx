@@ -7,6 +7,7 @@ import {
   Code2,
   Copy,
   CopyPlus,
+  Ellipsis,
   ExternalLink,
   Eye,
   EyeOff,
@@ -17,14 +18,17 @@ import {
   FolderSearch,
   Info,
   LayoutGrid,
+  Link2,
   List,
   Orbit,
   Pencil,
   Pin,
   PinOff,
   Plus,
+  Printer,
   RefreshCw,
   Scissors,
+  Shield,
   Terminal,
   Trash2,
   X,
@@ -45,6 +49,7 @@ import {
   type KeybindAction,
   type KnownFolderEntry,
   type LaunchTarget,
+  type ShellVerb,
   type SortField,
   type UndoRecord,
   type ViewMode,
@@ -52,6 +57,7 @@ import {
 import { cloneDefaultKeybinds, formatBindingForDisplay } from '../shared/keybinds';
 import { bubbleApi } from './utils/bubbleApi';
 import type { DropRequest } from './utils/dragAndDrop';
+import { isWindowsApp } from './utils/platform';
 import { listenForLaunchTargets } from './utils/launchTargets';
 import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
 import { useDirectory } from './hooks/useDirectory';
@@ -77,6 +83,12 @@ import { PropertiesModal } from './components/PropertiesModal';
 import { SearchResultsOverlay } from './components/SearchResultsOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { Toast, type ToastMessage } from './components/Toast';
+
+/** Types that Windows or its usual programs can print. */
+const PRINTABLE_EXTS = new Set(
+  'txt log pdf rtf doc docx xls xlsx ppt pptx jpg jpeg png bmp gif tif tiff htm html'.split(' ')
+);
+const PROGRAM_EXTS = new Set('exe msi bat cmd'.split(' '));
 
 const MAX_RECENT_FOLDERS = 8;
 const MAX_UNDO_STACK = 30;
@@ -1361,6 +1373,83 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     };
   }, []);
 
+  /** Opens the real Windows menu. Commands that belong to the app come back to be run here. */
+  const handleShowShellMenu = useCallback(
+    async (targets: FsItem[]) => {
+      const isBackground = targets.length === 0;
+      if (isBackground && directory.currentPath === THIS_PC_PATH) return;
+      const paths = isBackground ? [directory.currentPath] : targets.map((t) => t.path);
+      const res = await bubbleApi.showShellMenu(paths, isBackground);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not open the Windows menu.');
+        return;
+      }
+      const [first] = targets;
+      switch (res.verb) {
+        case undefined:
+          // Another program may have changed something, such as an extracted archive.
+          void directory.refresh();
+          break;
+        case 'cut':
+          void handleCutToClipboard(targets);
+          break;
+        case 'copy':
+          void handleCopyToClipboard(targets);
+          break;
+        case 'paste':
+          void handlePaste(isBackground ? undefined : first.path);
+          break;
+        case 'delete':
+          void handleTrash(targets);
+          break;
+        case 'rename':
+          if (first) setRenameTarget(first);
+          break;
+        case 'refresh':
+          handleRefresh();
+          break;
+        case 'opennewwindow':
+        case 'opennewprocess':
+          void bubbleApi.openNewWindow(paths[0]);
+          break;
+        case 'opennewtab':
+          handleOpenNewTab(paths[0]);
+          break;
+        default:
+          if (first) void handleOpenItem(first);
+      }
+    },
+    [
+      directory,
+      handleCopyToClipboard,
+      handleCutToClipboard,
+      handleOpenItem,
+      handleOpenNewTab,
+      handlePaste,
+      handleRefresh,
+      handleTrash,
+      showToast,
+    ]
+  );
+
+  const handleShellVerb = useCallback(
+    async (paths: string[], verb: ShellVerb) => {
+      const res = await bubbleApi.runShellVerb(paths, verb);
+      if (!res.ok) showToast('error', res.error ?? 'Windows could not run this command.');
+    },
+    [showToast]
+  );
+
+  const handleCreateShortcut = useCallback(
+    async (targets: FsItem[]) => {
+      const res = await bubbleApi.createShortcuts(targets.map((t) => t.path));
+      pushUndo('Create shortcut', res.undoRecord);
+      if (!res.ok) showToast('error', res.error ?? 'Could not create a shortcut.');
+      if (res.createdPaths.length > 0) void directory.refresh(res.createdPaths[0]);
+    },
+    [directory, pushUndo, showToast]
+  );
+
   // Context menu builders
   const openItemContextMenu = useCallback(
     (item: FsItem, index: number, e: React.MouseEvent) => {
@@ -1439,6 +1528,32 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           shortcut: firstKey(kb.openInExplorer),
           onSelect: () => void handleRevealInExplorer(item.path),
         },
+        ...(isWindowsApp && single && item.kind === 'file'
+          ? [
+              ...(PRINTABLE_EXTS.has(getNormalizedExt(item.extension))
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'print',
+                      label: 'Print',
+                      icon: <Printer size={14} />,
+                      onSelect: () => void handleShellVerb([item.path], 'print'),
+                    },
+                  ]
+                : []),
+              ...(PROGRAM_EXTS.has(getNormalizedExt(item.extension))
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'run-as-admin',
+                      label: 'Run as Administrator',
+                      icon: <Shield size={14} />,
+                      onSelect: () => void handleShellVerb([item.path], 'runas'),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
         { type: 'separator', id: 'sep-archive' },
         ...(isZip && single
           ? [
@@ -1501,6 +1616,15 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           onSelect: () =>
             void handleCopyText(targets.map((t) => t.path).join('\n'), 'Copied path'),
         },
+        {
+          type: 'item',
+          id: 'create-shortcut',
+          label: 'Create Shortcut',
+          icon: <Link2 size={14} />,
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Shortcuts to drives belong on the desktop' : undefined,
+          onSelect: () => void handleCreateShortcut(targets),
+        },
         { type: 'separator', id: 'sep-mutate' },
         {
           type: 'item',
@@ -1549,6 +1673,18 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           shortcut: firstKey(kb.showProperties),
           onSelect: () => void handleOpenProperties(item),
         },
+        ...(isWindowsApp
+          ? [
+              {
+                type: 'item' as const,
+                id: 'more-options',
+                label: 'Show More Options',
+                icon: <Ellipsis size={14} />,
+                shortcut: firstKey(kb.showMoreOptions),
+                onSelect: () => void handleShowShellMenu(targets),
+              },
+            ]
+          : []),
       ];
 
       setContextMenu({
@@ -1663,6 +1799,17 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           onSelect: () => void handleUpdateSettings({ ...settings, showHidden: !settings.showHidden }),
         },
         { type: 'separator', id: 'sep-tools' },
+        ...(isWindowsApp && !isRoot
+          ? [
+              {
+                type: 'item' as const,
+                id: 'more-options',
+                label: 'Show More Options',
+                icon: <Ellipsis size={14} />,
+                onSelect: () => void handleShowShellMenu([]),
+              },
+            ]
+          : []),
         {
           type: 'item',
           id: 'refresh',
@@ -1938,6 +2085,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           break;
         case 'newWindow':
           void bubbleApi.openNewWindow(directory.currentPath);
+          break;
+        case 'showMoreOptions':
+          if (isWindowsApp) void handleShowShellMenu(getEffectiveTargets());
           break;
         case 'closeTab':
           handleCloseTab(explorerTabs.activeTabId);
@@ -2468,6 +2618,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           onToggleReadOnly={(next) => void handleToggleReadOnly(next)}
           onCopyPath={(p) => void handleCopyText(p, 'Copied path')}
           onRevealInExplorer={(p) => void handleRevealInExplorer(p)}
+          onOpenWindowsProperties={
+            isWindowsApp ? (p) => void handleShellVerb([p], 'properties') : undefined
+          }
           onClose={() => setPropertiesState(null)}
         />
       )}

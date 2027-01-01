@@ -75,6 +75,7 @@ export type KeybindAction =
   | 'refreshDir'
   | 'newTab'
   | 'newWindow'
+  | 'showMoreOptions'
   | 'closeTab'
   | 'nextTab'
   | 'prevTab'
@@ -153,6 +154,14 @@ export interface AppSettings {
 export interface ActionResult {
   ok: boolean;
   error?: string;
+}
+
+/** Windows commands that the app may run on items. */
+export type ShellVerb = 'properties' | 'print' | 'runas';
+
+export interface ShellMenuResult extends ActionResult {
+  /** A command that the app has to carry out itself, such as `rename` or `copy`. */
+  verb?: string;
 }
 
 export type ClipboardMode = 'copy' | 'cut';
@@ -371,6 +380,9 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  createShortcuts: (targetPaths: string[]) => Promise<TransferResult>;
+  runShellVerb: (paths: string[], verb: ShellVerb) => Promise<ActionResult>;
+  showShellMenu: (paths: string[], isBackground?: boolean) => Promise<ShellMenuResult>;
   pasteClipboardImage: (destDir: string) => Promise<TransferResult>;
   clearClipboardFiles: (token: number) => Promise<void>;
   writeClipboardFiles: (paths: string[], mode: ClipboardMode) => Promise<ClipboardFiles>;
