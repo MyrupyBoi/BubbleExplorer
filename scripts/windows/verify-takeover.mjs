@@ -232,7 +232,7 @@ async function measureStartup() {
     for (let i = 0; i < 4; i += 1) {
       const began = Date.now();
       const { app, page } = await launch(args);
-      await page.locator('.orbit-bubble').first().waitFor();
+      await page.locator('.orbit-bubble.is-focused').waitFor();
       const items = Date.now() - began;
       const paint = await page.evaluate(
         () => performance.timeOrigin + (performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? NaN)
