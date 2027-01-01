@@ -295,19 +295,25 @@ try {
   // Needs administrator rights, and a machine where a spare drive bothers nobody.
   if (onWindows && process.env.GITHUB_ACTIONS === 'true') {
     await check('a plugged-in drive appears, is renamed, and is ejected while its folder is open', async () => {
-      const image = path.join(sandbox, 'usb.vhd');
+      // diskpart can't read the special characters in the name of the sandbox.
+      const diskDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bubble-disk-'));
+      const image = path.join(diskDir, 'usb.vhd');
       const diskpart = (...lines) => {
-        const script = path.join(sandbox, 'diskpart.txt');
+        const script = path.join(diskDir, 'diskpart.txt');
         fs.writeFileSync(script, lines.join('\r\n'));
-        execFileSync('diskpart', ['/s', script], { stdio: 'pipe', timeout: 60_000 });
+        try {
+          execFileSync('diskpart', ['/s', script], { stdio: 'pipe', timeout: 60_000 });
+        } catch (err) {
+          throw new Error(`diskpart: ${err.stdout}`);
+        }
       };
-      diskpart(
-        `create vdisk file="${image}" maximum=64 type=expandable`,
-        'attach vdisk',
-        'create partition primary',
-        'format fs=ntfs quick label=BubbleUSB'
-      );
       try {
+        diskpart(
+          `create vdisk file="${image}" maximum=64 type=expandable`,
+          'attach vdisk',
+          'create partition primary',
+          'format fs=ntfs quick label=BubbleUSB'
+        );
         app = await start([]);
         const page = await app.firstWindow();
         await page.locator('.orbit-bubble.is-focused').waitFor();
@@ -331,6 +337,7 @@ try {
         } catch {
           // Already ejected.
         }
+        fs.rmSync(diskDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
       }
     });
   }
@@ -342,7 +349,11 @@ try {
   }
   process.exitCode = 1;
   // Closing normally could stop at a question, so end the process this script started.
-  app?.process().kill('SIGKILL');
+  try {
+    app?.process().kill('SIGKILL');
+  } catch {
+    // It was closed already.
+  }
 } finally {
   for (let i = 0; i < 20; i += 1) {
     try {
