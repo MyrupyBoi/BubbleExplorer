@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { buildLaunchArgs, quoteShellArg } from '../electron/ideService';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildLaunchArgs, detectInstalledIdes, quoteShellArg } from '../electron/ideService';
 
 describe('ideService helpers', () => {
   it('substitutes {path} inside argsTemplate', () => {
@@ -25,5 +28,47 @@ describe('ideService helpers', () => {
       '"C:\\Program Files\\VS Code\\Code.exe"'
     );
     expect(quoteShellArg('folder&name')).toBe('"folder&name"');
+  });
+});
+
+describe('Antigravity IDE detection', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bubble-ide-'));
+    vi.stubEnv('LOCALAPPDATA', path.join(root, 'Local'));
+    vi.stubEnv('ProgramFiles', path.join(root, 'ProgramFiles'));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function install(appName: string): string {
+    const dir = path.join(root, 'Local', 'Programs', appName);
+    fs.mkdirSync(dir, { recursive: true });
+    const exe = path.join(dir, `${appName}.exe`);
+    fs.writeFileSync(exe, '');
+    return exe;
+  }
+
+  async function detectAntigravity() {
+    return (await detectInstalledIdes([])).find((ide) => ide.id === 'antigravity');
+  }
+
+  it('picks the IDE executable when the agent app is installed alongside it', async () => {
+    install('Antigravity');
+    const ideExe = install('Antigravity IDE');
+    const ide = await detectAntigravity();
+    expect(ide?.name).toBe('Antigravity IDE');
+    expect(ide?.detectedPath).toBe(ideExe);
+  });
+
+  it('never falls back to the agent app', async () => {
+    const agentExe = install('Antigravity');
+    const ide = await detectAntigravity();
+    expect(ide?.detectedPath).not.toBe(agentExe);
+    expect(['agy', 'antigravity']).not.toContain(ide?.executable);
   });
 });
