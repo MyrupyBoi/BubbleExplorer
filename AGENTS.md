@@ -1,6 +1,6 @@
-# ORCHESTRATOR.md — BubbleExplorer Engineering Handbook
+# AGENTS.md — BubbleExplorer Engineering Handbook
 
-This document is the authoritative architectural guide for AI orchestrators, coding agents, and future maintainers editing **BubbleExplorer**. Read this file before modifying features, keybinds, IPC contracts, or orbital visuals.
+This document is the authoritative architectural guide for AI coding agents (Antigravity, Claude Code, etc.) and future maintainers editing **BubbleExplorer**. Read this file before modifying features, keybinds, IPC contracts, or orbital visuals.
 
 ---
 
@@ -62,6 +62,8 @@ BubbleExplorer/
 ├── index.html                        # CSP (img-src 'self' data: blob:) + inline SVG purple-orb favicon
 ├── README.md                         # Feature overview, 43-action controls table, quick start
 ├── ROADMAP.md                        # 7-pillar File Explorer replacement roadmap & status
+├── AGENTS.md                         # This handbook (shared instructions for all coding agents)
+├── CLAUDE.md                         # Imports AGENTS.md for Claude Code
 ├── scripts/
 │   └── verify-ux.py                  # Self-cleaning Playwright E2E user-journey verifier
 ├── shared/

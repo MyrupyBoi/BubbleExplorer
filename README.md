@@ -84,5 +84,5 @@ python3 scripts/verify-ux.py
 
 ## Documentation for Agents & Contributors
 
-- [ORCHESTRATOR.md](./ORCHESTRATOR.md) — Architecture map, 34-method IPC contract, `AppSettings` schema, `TooltipProvider` pattern, Vite dev bridge, `platformShell.ts` cross-platform rule, and extension playbooks.
+- [AGENTS.md](./AGENTS.md) — Agent handbook (also loaded by Claude Code via CLAUDE.md): architecture map, 34-method IPC contract, `AppSettings` schema, `TooltipProvider` pattern, Vite dev bridge, `platformShell.ts` cross-platform rule, and extension playbooks.
 - [ROADMAP.md](./ROADMAP.md) — 7-pillar File Explorer replacement roadmap, theme tokens, and verification status.
