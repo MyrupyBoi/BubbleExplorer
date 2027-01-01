@@ -255,6 +255,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       settingsRef.current = next;
       try {
         const saved = await bubbleApi.saveSettings(next);
+        // Something changed in the meantime, and the answer doesn't have it.
+        if (settingsRef.current !== next) return;
         setSettings(saved);
         settingsRef.current = saved;
       } catch (err) {
@@ -372,7 +374,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       return;
     }
     void handleUpdateSettings(
-      withFolderView(settings, directory.currentPath, { ...folderView, viewMode: mode })
+      withFolderView(settingsRef.current, directory.currentPath, { ...folderView, viewMode: mode })
     );
   };
   const handleChangeViewModeRef = useRef(handleChangeViewMode);
@@ -1441,11 +1443,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       const sort = { sortBy: field, sortDirection: nextDirection };
       void handleUpdateSettings(
         settings.rememberFolderViews
-          ? withFolderView(settings, directory.currentPath, { ...folderView, ...sort })
-          : { ...settings, ...sort }
+          ? withFolderView(settingsRef.current, directory.currentPath, { ...folderView, ...sort })
+          : { ...settingsRef.current, ...sort }
       );
     },
-    [directory.currentPath, folderView, handleUpdateSettings, settings]
+    [directory.currentPath, folderView, handleUpdateSettings, settings.rememberFolderViews]
   );
 
   const handleDropItems = useCallback(

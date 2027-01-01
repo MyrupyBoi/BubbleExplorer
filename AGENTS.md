@@ -86,11 +86,11 @@ BubbleExplorer/
 │   ├── windows/verify-takeover.mjs   # Installer and registry checks, disposable machines only
 │   └── verify-ux.py                  # Self-cleaning Playwright E2E user-journey verifier
 ├── shared/
-│   ├── types.ts                      # THIS_PC_PATH, FsItem, ViewMode, SortField, AppSettings, KeybindAction (45), BubbleApi (50)
+│   ├── types.ts                      # THIS_PC_PATH, FsItem, ViewMode, SortField, AppSettings, KeybindAction (45), BubbleApi (65)
 │   └── keybinds.ts                   # DEFAULT_KEYBINDS, KEYBIND_ACTION_META, normalize/format/conflicts
 ├── electron/
 │   ├── main.ts                       # BrowserWindow, titleBarOverlay (h:40), windows, single instance, launch paths, ipcMain handlers, per-window watchers
-│   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 50 methods)
+│   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 65 methods)
 │   ├── platformShell.ts              # Guarded runtime wrapper for Electron app/shell/clipboard with Node/XDG fallbacks
 │   ├── launchArgs.ts                 # Pure parser for launch paths (quotes, C:", switches) and LaunchQueue for paths that arrive early
 │   ├── fileManagerService.ts         # Default-file-manager toggle: registry plan, backup, restore, repair, status
@@ -102,8 +102,18 @@ BubbleExplorer/
 │   ├── fsOperations.ts               # validateEntryName, createFolder/File, renameItem, copyItems, moveItems, duplicateItems, trashItems, deleteItemsPermanent, undoOperation
 │   ├── transferEngine.ts             # Copy/move engine: folder merge, per-file conflicts, staged writes, cross-volume moves, undo records
 │   ├── replacedBackups.ts            # Keeps files a transfer replaced until undo can't need them, then sends them to the Recycle Bin
-│   ├── archiveService.ts             # crc32, compressToZip, listZipEntries, extractZip (node:zlib + Zip Slip guards)
-│   ├── searchService.ts              # Recursive searchDirectory with wildcards (*, ?), hidden/foldersOnly filters, result cap
+│   ├── archiveService.ts             # crc32, streaming ZIP with ZIP64, Zip Slip guards, tar.exe for other formats
+│   ├── searchService.ts              # Recursive search: wildcards, filters by type/date/size, streamed results, cancel
+│   ├── windowsIndex.ts               # Queries the Windows Search index
+│   ├── directoryReader.ts            # Lists a folder with sizes, dates, attributes and OneDrive status (helper, or fs as a fallback)
+│   ├── jobs.ts                       # Long operations: progress, pause, cancel, retry questions
+│   ├── fileCopy.ts                   # Copies one file with progress (helper, or streams as a fallback)
+│   ├── networkService.ts             # Network paths, computers, shares, sign-in
+│   ├── driveService.ts               # Eject, format, rename, map, disconnect
+│   ├── recycleBin.ts                 # Reads and empties the Recycle Bin
+│   ├── cloudFiles.ts                 # OneDrive: keep on this device, free up space
+│   ├── thumbnails.ts                 # Icons and thumbnails from Windows
+│   ├── itemDetails.ts                # Extra Details columns from the Windows property system
 │   ├── ideService.ts                 # Built-in presets, detectInstalledIdes, buildLaunchArgs, quoteShellArg, launchIde, openTerminal, openWithDialog
 │   └── settingsStore.ts              # createDefaultSettings, mergeWithDefaults, atomic loadSettings/saveSettings
 ├── src/
@@ -116,8 +126,12 @@ BubbleExplorer/
 │   │   ├── launchTargets.ts          # Folders that Windows asks this window to open
 │   │   ├── platform.ts               # isWindowsApp
 │   │   ├── orbitLayout.ts            # Pure radial geometry, 6 o'clock focus, endless repeating ring, deterministic purple tints
+│   │   ├── folderViews.ts            # View and sort order per folder
 │   │   └── sortAndFilter.ts          # Natural sorting, glob filtering, formatting, drag-and-drop guards, icon categories
 │   ├── hooks/
+│   │   ├── useDeepSearch.ts          # Search state, filters and streamed results
+│   │   ├── useVirtualItems.ts        # Draws only the visible rows or tiles of long lists
+│   │   ├── useItemDetails.ts         # Loads extra columns for the visible rows
 │   │   ├── useDirectory.ts           # Boots at THIS_PC_PATH, parent focus memory, multi-select, filter, live fs:changed refresh
 │   │   ├── useDropTargets.ts         # Drop handlers and highlight, shared by the views, sidebar, breadcrumbs and tabs
 │   │   ├── useOrbitRing.ts           # Endless-ring position: rAF easing, scroll direction, rotate-to-clicked-slot
@@ -131,6 +145,11 @@ BubbleExplorer/
 │   │   ├── DetailsView.tsx           # Sortable table (Name, Date Modified, Type, Size) with selection checkboxes & DnD
 │   │   ├── GridView.tsx              # Tile cards with lazy-loaded image thumbnails (object-fit: contain) & DnD
 │   │   ├── PreviewPane.tsx           # Debounced inspector: text, image, archive entries, folder counts, binary, drive meters
+│   │   ├── ItemIcon.tsx              # Windows or category icon, and flags (link, read-only, OneDrive)
+│   │   ├── JobsPanel.tsx             # Progress, pause, cancel and retry
+│   │   ├── ArchiveModal.tsx          # Browses inside an archive
+│   │   ├── RecycleBinModal.tsx       # Restore, delete, empty
+│   │   ├── SignInButton.tsx          # Shown with errors of network places
 │   │   ├── PropertiesModal.tsx       # Recursive folder size/counts, timestamps, Read-only toggle, wrapped SHA-256 + copy
 │   │   ├── SearchResultsOverlay.tsx  # Recursive deep search modal with match highlighting & Open location
 │   │   ├── FileDialogs.tsx           # CreateEntryModal (templates), RenameModal (stem select + validation), ConfirmDeleteModal, ConflictResolutionModal
@@ -149,6 +168,13 @@ BubbleExplorer/
     ├── fileManagerService.test.ts    # Registry plan, backup, restore and repair against a fake registry
     ├── launchArgs.test.ts            # Launch path parsing and the launch queue
     ├── nativeHelper.test.ts          # The real helper; runs on Windows only
+    ├── archiveModal.test.ts          # Folders inside archives
+    ├── directoryReader.test.ts       # Attributes, hidden names, OneDrive status
+    ├── folderViews.test.ts           # View per folder, and its place in the settings file
+    ├── jobs.test.ts                  # Progress, pause, cancel, retry
+    ├── networkService.test.ts        # Servers, shares, breadcrumbs
+    ├── recycleBin.test.ts            # Info files, list, restore, delete
+    ├── virtualItems.test.ts          # Which rows are drawn
     ├── shellService.test.ts          # Shortcuts and refused verbs
     ├── archiveService.test.ts        # ZIP compress/list/extract & Zip Slip traversal defense
     ├── fileDialogs.test.ts           # Client-side Windows filename validator edge cases
@@ -164,9 +190,9 @@ BubbleExplorer/
 
 ---
 
-## 4. IPC Contract (50 `BubbleApi` Methods: `electron/preload.ts` ↔ `electron/main.ts` ↔ `vite.config.ts`)
+## 4. IPC Contract (65 `BubbleApi` Methods: `electron/preload.ts` ↔ `electron/main.ts` ↔ `vite.config.ts`)
 
-All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). The 46 request/response handlers, 3 event channels and 1 local method match 1:1 across `shared/types.ts`, `electron/preload.ts`, `electron/main.ts`, `vite.config.ts` (`POST /__bubble_dev_api/:method`), and `src/utils/bubbleApi.ts`:
+All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). The 59 request/response handlers, 5 event channels and 1 local method match 1:1 across `shared/types.ts`, `electron/preload.ts`, `electron/main.ts`, `vite.config.ts` (`POST /__bubble_dev_api/:method`), and `src/utils/bubbleApi.ts`:
 
 | `window.bubbleApi` method | IPC channel | Description |
 | --- | --- | --- |
@@ -220,6 +246,21 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 | `showShellMenu(paths, isBackground?)` | `shell:menu` | Opens the Windows context menu. Returns a `verb` that the app must carry out |
 | `runShellVerb(paths, verb)` | `shell:verb` | Runs `properties`, `print` or `runas` |
 | `createShortcuts(targetPaths)` | `fs:createShortcuts` | Creates a shortcut next to each item |
+| `runElevated(request)` | `fs:elevated` | Repeats a refused operation through Windows, which asks for administrator rights |
+| `controlJob(id, command)` | `jobs:control` | Pauses, resumes or cancels a job, or answers its retry question |
+| `onJobsChanged(callback)` | `jobs:changed` (event) | The running jobs of this window, with progress |
+| `listArchive(archivePath)` | `fs:listArchive` | Everything inside an archive |
+| `openArchiveEntry(archivePath, entryPath)` | `fs:openArchiveEntry` | Opens a read-only copy of one file inside a ZIP |
+| `cancelSearch()` | `fs:cancelSearch` | Stops this window's search |
+| `onSearchProgress(callback)` | `search:progress` (event) | Results as they are found |
+| `getFileIcon(filePath)` | `fs:icon` | The Windows icon as a data URL, or `null` |
+| `getThumbnail(filePath, size)` | `fs:thumbnail` | A thumbnail from Windows, or `null`. Never downloads an online-only file |
+| `getItemDetails(paths, columns)` | `fs:details` | Values for the extra Details columns |
+| `setCloudPinned(paths, pinned)` | `fs:cloudPinned` | "Always keep on this device" or "Free up space" |
+| `connectShare(targetPath)` | `network:connect` | Signs in to a server or share with the Windows password prompt |
+| `runDriveCommand(command, target, label?)` | `drive:command` | `eject`, `format`, `rename`, `map` or `disconnect` |
+| `listRecycleBin()` | `recycleBin:list` | What is in the Recycle Bin. Restore with `undoOperation({ kind: 'trash', items })` |
+| `emptyRecycleBin()` | `recycleBin:empty` | Empties it on all drives |
 
 ---
 
@@ -229,12 +270,14 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 - Core fields: `version`, `selectedIdeId`, `customIdes`, `keybinds`, `foldersOnly`, `showHidden`, `shiftEnterTarget`, `minimizeOnIdeOpen`, `invertScroll`, `scrollSensitivity`, `maxVisibleBubbles` (clamped `[6, 14]`), `animationSpeed`.
 - Explorer layout & navigation fields:
   - `defaultViewMode`: `'orbit' | 'details' | 'grid'` (default `'orbit'`)
-  - `sortBy`: `'name' | 'modified' | 'size' | 'type'` (default `'name'`)
+  - `sortBy`: `'name' | 'modified' | 'created' | 'size' | 'type'` (default `'name'`)
   - `sortDirection`: `'asc' | 'desc'` (default `'asc'`)
   - `showPreviewPane`: `boolean` (default `false`)
   - `showQuickAccess`: `boolean` (default `true`)
   - `showStatusBar`: `boolean` (default `true`)
   - `pinnedFolders`: `BreadcrumbItem[]` (default `[]`, sanitized & deduped case-insensitively)
+  - `detailsColumns`: extra Details columns, from `DETAILS_COLUMNS` (default `[]`)
+  - `rememberFolderViews` (default `false`) and `folderViews`: view and sort order by folder, capped at 300. Read and write them through `src/utils/folderViews.ts`
   - `recentFolders`: `BreadcrumbItem[]` (default `[]`, sanitized, deduped case-insensitively, capped at `8`; pinned items are filtered out from Recent display in `QuickAccessRail.tsx`)
 - Atomic persistence: `saveSettings()` writes `settings.json.tmp` and renames into place.
 
@@ -308,4 +351,9 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 6. **Custom titlebar drag region**: `electron/main.ts` uses `titleBarStyle: 'hidden'` + `titleBarOverlay` (`height: 40`) on Windows. Interactive elements inside `.titlebar` carry `.no-drag`, and right padding (`148px`) reserves space for native min/max/close buttons.
 7. **Zip Slip defense**: `electron/archiveService.ts` rejects null bytes, leading slashes, drive prefixes, backslash escapes, `..` traversal, symlink chains, and out-of-bounds targets before extracting any entry.
 8. **Never lose a file**: all copies and moves go through `electron/transferEngine.ts`. Don't add `fs.rm` or `fs.cp` calls that can touch user data outside it. Replaced files are stashed in `.BubbleExplorer-replaced` on the same volume and restored by undo; undoing a create or copy uses the Recycle Bin. Every delete must push an undo entry (`irreversible` if it can't be undone), or Ctrl+Z would undo something older.
-9. **File stat cap**: `populateFileStats()` skips bulk `fs.stat()` on directories with >200 files so large directories stay instantaneous.
+9. **Large folders**: always list through `readItems()` in `electron/directoryReader.ts`. The helper returns sizes, dates and attributes in one pass. Lists above 200 items draw only the visible rows (`useVirtualItems`).
+10. **Long operations are jobs**: anything that copies, moves, deletes or packs files runs through `jobs.run()` in `electron/main.ts` and calls `checkpoint()`, `onBytes` and `onError` from its context, so it can be paused, cancelled and retried.
+11. **Online-only files**: call `isOnlineOnly()` before reading the contents of a file nobody asked to open. Reading it downloads it.
+12. **Places that aren't folders**: use `isVirtualPath()` (This PC, Network, `\\server`) before creating, pasting or dropping. `\\server` is not a folder for `fs`.
+13. **Ejectable drives**: an open `fs.watch` keeps Windows from ejecting a drive, so `DirectoryWatcher` polls there. Don't keep other handles or working folders on them.
+14. **"Show in folder"**: `native/src/shell_window.rs` registers a stand-in for a File Explorer window. `RegisterPending` must come before `Register`, or the calling program hangs for 20 seconds.

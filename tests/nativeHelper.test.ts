@@ -206,6 +206,16 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
     expect((await listRecycleBin()).items.some((item) => item.originalPath === file)).toBe(false);
   });
 
+  it('never erases an item that has no Recycle Bin, such as one on a network drive', async () => {
+    const file = await write('on a share.txt', 'kept');
+    const shared = file.replace(/^([a-z]):/i, '\\\\localhost\\$1$$');
+    expect(await fs.readFile(shared, 'utf8')).toBe('kept');
+    const result = await trashItems([shared]);
+    expect(result.notRecyclable).toEqual([shared]);
+    expect(result.undoRecord).toBeUndefined();
+    expect(await fs.readFile(file, 'utf8')).toBe('kept');
+  });
+
   it('marks files as kept or only online, for folders with everything in them', async () => {
     const inner = await write('cloud/inner/a.txt');
     const cloud = path.join(dir, 'cloud');

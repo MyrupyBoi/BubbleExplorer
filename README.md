@@ -9,18 +9,22 @@ When you launch BubbleExplorer yourself, you start at the root **"This PC"** hub
 - **Default File Manager (optional)**: **Settings → Windows** makes folders, drives and Win+E open in BubbleExplorer. It is off by default, changes only your own Windows account, and turning it off or uninstalling puts the previous settings back.
 - **Works with Other Programs**: Drag files in and out, copy or cut here and paste there (and the other way round), paste a copied picture as a file, and open the full Windows menu with **Show More Options** (`Shift+F10`).
 - **Multi-Tab Browsing & History**: Open, duplicate, switch, and close tabs (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`), middle-click folders/breadcrumbs to open in new tabs, and step Back/Forward/Up (`Alt+←`, `Alt+→`, mouse side buttons, `Backspace`/`Esc`).
-- **Editable Address Bar**: Click empty bar space or press `Ctrl+L` / `Alt+D` / `F4` to type paths directly with `%ENV_VAR%` and `~` expansion.
+- **Editable Address Bar**: Click empty bar space or press `Ctrl+L` / `Alt+D` / `F4` to type a path, with `%ENV_VAR%` and `~`. A file opens in its usual program, `\\server` lists its shared folders, and `shell:` or `ms-settings:` addresses open in Windows.
 - **Quick Access Sidebar (`Ctrl+B`)**: System locations (`This PC`, `Home`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Music`, `Videos`, `Recycle Bin`), pinned folders (deduplicated from Recent), and capped recent folders (max 8) with drag-and-drop move/copy targets.
 - **Three View Modes & Universal Sorting**:
   - **Orbit (`Ctrl+1`)**: Signature radial bubble ring with **6 o'clock bottom focus**, glowing purple beam, bubbles that roll along the ring and fade fully out of view once scrolled above the parent, an endless ring that repeats items in small folders, deterministic obsidian/purple bubble tints, and responsive compact scaling for narrow windows.
-  - **Details (`Ctrl+2`)**: Sortable multi-column table (`Name`, `Date Modified`, `Type`, `Size`) with natural alphanumeric sorting, checkboxes, inline flags, and drive capacity bars.
-  - **Grid (`Ctrl+3`)**: Responsive tiles with live lazy-loaded image thumbnails (`object-fit: contain`), selection checkboxes, and drive meters.
+  - **Details (`Ctrl+2`)**: Sortable multi-column table (`Name`, `Date Modified`, `Type`, `Size`) with natural alphanumeric sorting, checkboxes, inline flags, and drive capacity bars. Right-click the header for more columns, such as Date Created, Dimensions or Length.
+  - **Grid (`Ctrl+3`)**: Responsive tiles with thumbnails of everything Windows can draw (pictures, videos, PDFs), selection checkboxes, and drive meters.
+  - **Per folder**: **Settings → Navigation & Feel → Remember each folder's view** keeps a view and sort order for each folder.
+- **Long Operations**: Copies, moves, deletes and archives show their progress, speed and time left. They can be paused, cancelled, retried file by file when a program has a file open, or continued with administrator rights.
+- **Drives & Network**: New drives appear at once. Eject, rename or format them, browse computers and shared folders, sign in, and map network drives.
+- **OneDrive**: See which files are only online, keep them on this device or free up space. Previews and thumbnails never download a file.
 - **File & Folder CRUD**: New Folder (`Ctrl+Shift+N`), New File (`Ctrl+N`) with starter templates (`.txt`, `.md`, `.json`, `.ts`, `.ps1`, `.bat`), Rename (`F2`) with automatic stem selection (excluding extension) and live Windows filename validation (`<>:"/\|?*`, reserved DOS names).
 - **Clipboard, Conflict Resolution & Undo**: Copy (`Ctrl+C`), Cut (`Ctrl+X` with dimmed `.is-cut` state and Status Bar clipboard pill), Paste (`Ctrl+V`), Duplicate (`Ctrl+D`), Copy Path (`Ctrl+Shift+C`), **Conflict Resolution modal** (`Replace Existing`, `Keep Both` with `" - Copy"` suffix, `Skip Conflicts`), and Undo stack (`Ctrl+Z`).
-- **Recycle Bin & Permanent Delete**: Safe delete to Recycle Bin / OS Trash (`Delete`) and confirmed permanent deletion (`Shift+Delete`) showing file counts and total size.
-- **Built-in ZIP Compress & Extract**: Create `.zip` archives (`Ctrl+Shift+Z`), preview archive entry listings, and extract directly with `node:zlib` (including Zip Slip path-traversal protection) — no external archive binary required.
+- **Recycle Bin & Permanent Delete**: Look into the Recycle Bin, restore, or empty it. Safe delete to Recycle Bin / OS Trash (`Delete`) and confirmed permanent deletion (`Shift+Delete`) showing file counts and total size.
+- **Archives**: Create `.zip` archives (`Ctrl+Shift+Z`) of any size, browse inside them, open single files, and extract all or some. 7z, RAR and TAR files can be listed and extracted with the `tar` that comes with Windows. Entries that try to escape the target folder are refused.
 - **Preview / Inspector Pane (`Alt+P`)**: Inspect bounded UTF-8 text files (up to 64 KB with copy-content action), images (with dimensions & MIME badge), `.zip` contents, folder item counts, binary notices, and drive capacity bars.
-- **Recursive Deep Search (`Ctrl+Shift+F`)**: Search filenames and wildcards (`*.ts`, `report_??`) across subfolders with highlighted matches and one-click **Open location**.
+- **Recursive Deep Search (`Ctrl+Shift+F`)**: Search filenames and wildcards (`*.ts`, `report_??`) below a folder or on all drives, filter by type, date and size, and see results as they are found. Uses the Windows Search index where it covers the folder.
 - **Properties & SHA-256 (`Alt+Enter`)**: Inspect recursive folder sizes and counts, timestamps, hidden/symlink flags, writable **Read-only** toggle, and on-demand streaming **SHA-256 checksum** with copy button.
 - **Terminal, Open With & Instant IDE Launch**: Open Terminal Here (`` Ctrl+` ``), native Open With dialog, Reveal in File Explorer (`Ctrl+E`), and auto-detected Windows IDEs (VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity IDE, Zed, WebStorm, IntelliJ IDEA, PyCharm, Visual Studio, Sublime Text, Windows Terminal) plus custom executables with `{path}` argument templates.
 - **Multi-Selection & Context Menu**: `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, and `Space` selection plus a viewport-clamped black/purple right-click context menu with keyboard arrow navigation and disabled-reason hints.
@@ -103,6 +107,6 @@ python3 scripts/verify-ux.py
 
 ## Documentation for Agents & Contributors
 
-- [AGENTS.md](./AGENTS.md) — Agent handbook (also loaded by Claude Code via CLAUDE.md): architecture map, 50-method IPC contract, `AppSettings` schema, `TooltipProvider` pattern, Vite dev bridge, `platformShell.ts` cross-platform rule, and extension playbooks.
+- [AGENTS.md](./AGENTS.md) — Agent handbook (also loaded by Claude Code via CLAUDE.md): architecture map, 65-method IPC contract, `AppSettings` schema, `TooltipProvider` pattern, Vite dev bridge, `platformShell.ts` cross-platform rule, and extension playbooks.
 - [TAKEOVER.md](./TAKEOVER.md) — Status of each item needed to replace File Explorer, and the checks to do by hand on Windows.
 - [ROADMAP.md](./ROADMAP.md) — 7-pillar File Explorer replacement roadmap, theme tokens, and verification status.

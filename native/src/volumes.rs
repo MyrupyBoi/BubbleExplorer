@@ -32,9 +32,10 @@ use windows::Win32::UI::Shell::{
 
 const DRIVE_TYPES: [&str; 7] =
     ["unknown", "unknown", "removable", "fixed", "network", "optical", "ram"];
-const BUS_TYPE_USB: i32 = 7;
+/// USB, and disk image files that are mounted as a drive.
+const UNPLUGGABLE_BUS_TYPES: [i32; 2] = [7, 15];
 
-fn is_usb(letter: char) -> bool {
+fn can_be_unplugged(letter: char) -> bool {
     unsafe {
         let Ok(device) = CreateFileW(
             &wide(&format!(r"\\.\{letter}:")),
@@ -65,7 +66,8 @@ fn is_usb(letter: char) -> bool {
             None,
         );
         let _ = CloseHandle(device);
-        result.is_ok() && (*(buffer.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR)).BusType.0 == BUS_TYPE_USB
+        let bus = (*(buffer.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR)).BusType.0;
+        result.is_ok() && UNPLUGGABLE_BUS_TYPES.contains(&bus)
     }
 }
 
@@ -96,7 +98,7 @@ fn describe(letter: char, kind: u32) -> Value {
         "fileSystem": from_wide(&system),
         "total": total,
         "free": free,
-        "external": kind == 2 || (kind == 3 && is_usb(letter)),
+        "external": kind == 2 || (kind == 3 && can_be_unplugged(letter)),
         "remotePath": if kind == 4 { remote_path(letter) } else { None },
     })
 }

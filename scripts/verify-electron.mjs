@@ -1,7 +1,7 @@
 // End-to-end checks that need the real Electron app: launch paths, single instance, windows.
 //   npm run build && node scripts/verify-electron.mjs [path to a packaged executable]
 // Everything runs in a temporary folder with its own settings.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -263,6 +263,67 @@ try {
       const page = await app.firstWindow();
       await until(async () => (await tabTitles(page)).join() === 'C:', 'the C: tab');
       await app.close();
+    });
+
+    await check('files show their Windows icons and thumbnails', async () => {
+      const dir = makeDir('pictures');
+      fs.copyFileSync(path.join(root, 'build', 'icon.png'), path.join(dir, 'picture.png'));
+      fs.writeFileSync(path.join(dir, 'text.txt'), 'x');
+      app = await start([dir]);
+      const page = await app.firstWindow();
+      await page.keyboard.press('Control+2');
+      await until(async () => (await page.locator('.details-item-icon img').count()) === 2, 'two icons');
+      const thumbnail = await page.evaluate(
+        (file) => window.bubbleApi.getThumbnail(file, 256),
+        path.join(dir, 'picture.png')
+      );
+      assert.match(String(thumbnail), /^data:image\/png;base64,/);
+      await page.keyboard.press('Control+3');
+      await until(() => page.locator('.grid-card-thumb').count(), 'the thumbnail');
+      await app.close();
+    });
+  }
+
+  // Needs administrator rights, and a machine where a spare drive bothers nobody.
+  if (onWindows && process.env.GITHUB_ACTIONS === 'true') {
+    await check('a plugged-in drive appears, is renamed, and is ejected while its folder is open', async () => {
+      const image = path.join(sandbox, 'usb.vhd');
+      const diskpart = (...lines) => {
+        const script = path.join(sandbox, 'diskpart.txt');
+        fs.writeFileSync(script, lines.join('\r\n'));
+        execFileSync('diskpart', ['/s', script], { stdio: 'pipe' });
+      };
+      diskpart(
+        `create vdisk file="${image}" maximum=64 type=expandable`,
+        'attach vdisk',
+        'create partition primary',
+        'format fs=ntfs quick label=BubbleUSB'
+      );
+      try {
+        app = await start([]);
+        const page = await app.firstWindow();
+        await until(() => page.locator('.orbit-bubble').count(), 'the drives');
+        assert.equal(await page.getByText('BubbleUSB').count(), 0);
+        diskpart(`select vdisk file="${image}"`, 'select partition 1', 'assign letter=V');
+        await until(() => page.getByText('BubbleUSB').count(), 'the new drive');
+        const run = (...args) => page.evaluate((a) => window.bubbleApi.runDriveCommand(...a), args);
+        assert.deepEqual(await run('rename', 'V:\\', 'Renamed'), { ok: true });
+        await until(() => page.getByText('Renamed').count(), 'the new name');
+
+        fs.mkdirSync('V:\\inner');
+        await launchAgain('V:\\inner');
+        await until(async () => (await tabTitles(page)).includes('inner'), 'the folder on the drive');
+        await sleep(1500);
+        assert.deepEqual(await run('eject', 'V:\\'), { ok: true });
+        await until(() => page.getByText('no longer exists').count(), 'the message that it is gone');
+        await app.close();
+      } finally {
+        try {
+          diskpart(`select vdisk file="${image}"`, 'detach vdisk');
+        } catch {
+          // Already ejected.
+        }
+      }
     });
   }
   console.log(`PASS: ${results.length} Electron checks`);

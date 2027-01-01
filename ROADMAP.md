@@ -79,6 +79,10 @@ This roadmap specifies the architecture, contracts, module ownership, design tok
 ### Pillar 8 — Default File Manager
 - Installer, launch paths, single instance, the default-file-manager toggle, and the Windows features behind it. [TAKEOVER.md](./TAKEOVER.md) has the items and their status.
 
+### Pillar 9 — Everyday Parity
+- Long operations run as jobs with progress, pause, cancel, retry and administrator rights.
+- Folders with tens of thousands of files, search with filters across all drives, archives of any size, drives and network places, OneDrive status, the Recycle Bin, Windows icons and thumbnails, extra columns and a view per folder. Status per item in [TAKEOVER.md](./TAKEOVER.md).
+
 ---
 
 ## Module Ownership Table
@@ -97,42 +101,6 @@ This roadmap specifies the architecture, contracts, module ownership, design tok
 ## IPC Contract
 
 The current table is in [AGENTS.md](./AGENTS.md), section 4.
-
---- | --- | --- |
-| `listDirectory(targetPath, options)` | `fs:list` | Returns `DirectoryListing` (`THIS_PC_PATH` lists ready drives) |
-| `openFile(filePath)` | `fs:openFile` | Opens file with OS default app via `platformShell.openPath` |
-| `revealInExplorer(targetPath)` | `fs:reveal` | Opens drive root or reveals item via `platformShell.showItemInFolder` |
-| `openInIde(ideId, targetPath)` | `ide:open` | Resolves configured/detected IDE and launches detached process |
-| `detectIdes()` | `ide:detect` | Scans presets and custom IDEs |
-| `pickExecutable()` | `ide:pickExecutable` | Opens native file picker for IDE executable |
-| `getSettings()` | `settings:get` | Returns current in-memory `AppSettings` |
-| `saveSettings(settings)` | `settings:save` | Sanitizes via `mergeWithDefaults` and atomically writes JSON |
-| `resetSettings()` | `settings:reset` | Resets settings file to `createDefaultSettings()` |
-| `minimizeWindow()` | `window:minimize` | Minimizes the active BrowserWindow |
-| `resolvePathInput(rawInput)` | `fs:resolvePath` | Expands `%ENV_VAR%` and `~`, validates target directory/path |
-| `getKnownFolders()` | `fs:knownFolders` | Returns `KnownFolderEntry[]` (`This PC`, user libraries, `Recycle Bin`) |
-| `createFolder(parentPath, name)` | `fs:createFolder` | Creates folder, returns `TransferResult` with `UndoRecord` |
-| `createFile(parentPath, name, initialContent?)` | `fs:createFile` | Creates file, returns `TransferResult` with `UndoRecord` |
-| `renameItem(targetPath, newName)` | `fs:rename` | Renames file/folder, returns `TransferResult` with `UndoRecord` |
-| `copyItems(sourcePaths, destDir, conflictPolicy?)` | `fs:copy` | Copies items applying conflict policy (`ask`/`replace`/`keepBoth`/`skip`) |
-| `moveItems(sourcePaths, destDir, conflictPolicy?)` | `fs:move` | Moves items applying conflict policy and returning undo moves |
-| `duplicateItems(sourcePaths)` | `fs:duplicate` | Duplicates selected items with collision-safe suffixes |
-| `trashItems(targetPaths)` | `fs:trash` | Moves items to Recycle Bin / XDG Trash |
-| `deleteItemsPermanent(targetPaths)` | `fs:deletePermanent` | Permanently deletes files/folders |
-| `undoOperation(record)` | `fs:undo` | Reverts `create`, `rename`, `copy`, or `move` undo record |
-| `compressToZip(sourcePaths, destZipPath?)` | `fs:compressZip` | Compresses items into a `.zip` archive via `node:zlib` |
-| `extractZip(zipPath, destDir?)` | `fs:extractZip` | Extracts `.zip` archive into target folder via `node:zlib` |
-| `readFilePreview(targetPath)` | `fs:preview` | Returns bounded text/image/archive/folder/drive `FilePreviewData` |
-| `getItemProperties(targetPath)` | `fs:properties` | Returns `ItemProperties` including recursive folder totals |
-| `computeChecksum(filePath)` | `fs:checksum` | Streams file and returns hex SHA-256 checksum |
-| `setReadOnly(targetPath, readOnly)` | `fs:setReadOnly` | Updates read-only permission bit/attribute |
-| `searchDirectory(options)` | `fs:search` | Recursively searches filenames matching `SearchQueryOptions` |
-| `openTerminal(targetPath)` | `shell:openTerminal` | Launches OS terminal at `targetPath` |
-| `openWithDialog(filePath)` | `shell:openWith` | Opens native "Open With" picker for `filePath` |
-| `openRecycleBin()` | `shell:openRecycleBin` | Opens OS Recycle Bin / Trash location |
-| `writeClipboardText(text)` | `clipboard:writeText` | Writes text via `platformShell.writeClipboardText` |
-| `watchDirectory(targetPath)` | `fs:watch` | Replaces active `fs.watch` target with debounced notifications |
-| `onDirectoryChanged(callback)` | `fs:changed` (event) | Subscribes to watcher events; returns unsubscribe function |
 
 ---
 

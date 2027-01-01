@@ -102,7 +102,6 @@ export const WindowsSettings: React.FC = () => {
           <li>The desktop, taskbar and Start menu</li>
           <li>Open and Save windows inside other programs</li>
           <li>Control Panel and other virtual folders</li>
-          <li>“Show in folder” in some programs, which may open the folder without selecting the file</li>
         </ul>
       </div>
     </section>
