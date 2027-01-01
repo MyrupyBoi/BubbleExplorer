@@ -1,25 +1,58 @@
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import type { AppSettings, ListDirectoryOptions } from '../shared/types';
-import { listDirectory, openFileDefault, revealInExplorer } from './fsService';
-import { detectInstalledIdes, launchIde } from './ideService';
+import type {
+  AppSettings,
+  ConflictPolicy,
+  ListDirectoryOptions,
+  SearchQueryOptions,
+  UndoRecord,
+} from '../shared/types';
+import { compressToZip, extractZip, listZipEntries } from './archiveService';
+import {
+  copyItems,
+  createFile,
+  createFolder,
+  deleteItemsPermanent,
+  duplicateItems,
+  moveItems,
+  renameItem,
+  trashItems,
+  undoOperation,
+} from './fsOperations';
+import {
+  DirectoryWatcher,
+  computeChecksum,
+  getItemProperties,
+  getKnownFolders,
+  listDirectory,
+  openFileDefault,
+  openRecycleBin,
+  readFilePreview,
+  resolvePathInput,
+  revealInExplorer,
+  setReadOnly,
+} from './fsService';
+import { detectInstalledIdes, launchIde, openTerminal, openWithDialog } from './ideService';
+import { getUserDataPath, writeClipboardText } from './platformShell';
+import { searchDirectory } from './searchService';
 import { createDefaultSettings, loadSettings, saveSettings } from './settingsStore';
 
 let mainWindow: BrowserWindow | null = null;
 let currentSettings: AppSettings = createDefaultSettings();
 let settingsFilePath = '';
+const directoryWatcher = new DirectoryWatcher(250);
 
 function getSettingsPath(): string {
   if (!settingsFilePath) {
-    settingsFilePath = path.join(app.getPath('userData'), 'settings.json');
+    settingsFilePath = path.join(getUserDataPath(), 'settings.json');
   }
   return settingsFilePath;
 }
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1160,
-    height: 780,
+    width: 1220,
+    height: 800,
     minWidth: 840,
     minHeight: 620,
     show: false,
@@ -30,7 +63,7 @@ function createWindow(): void {
         ? {
             color: '#000000',
             symbolColor: '#a1a1aa',
-            height: 44,
+            height: 40,
           }
         : undefined,
     webPreferences: {
@@ -46,6 +79,7 @@ function createWindow(): void {
   });
 
   mainWindow.on('closed', () => {
+    directoryWatcher.dispose();
     mainWindow = null;
   });
 
@@ -79,14 +113,26 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('ide:pickExecutable', async () => {
     const win = mainWindow ?? BrowserWindow.getFocusedWindow();
-    const result = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Select IDE Executable',
-      properties: ['openFile'],
-      filters: [
-        { name: 'Executables', extensions: ['exe', 'cmd', 'bat'] },
-        { name: 'All Files', extensions: ['*'] },
-      ],
-    });
+    const filters =
+      process.platform === 'win32'
+        ? [
+            { name: 'Executables', extensions: ['exe', 'cmd', 'bat'] },
+            { name: 'All Files', extensions: ['*'] },
+          ]
+        : [{ name: 'All Files', extensions: ['*'] }];
+
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: 'Select IDE Executable',
+          properties: ['openFile'],
+          filters,
+        })
+      : await dialog.showOpenDialog({
+          title: 'Select IDE Executable',
+          properties: ['openFile'],
+          filters,
+        });
+
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -107,6 +153,94 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('window:minimize', () => {
     mainWindow?.minimize();
+  });
+
+  ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
+
+  ipcMain.handle('fs:knownFolders', () => getKnownFolders());
+
+  ipcMain.handle('fs:createFolder', (_event, parentPath: string, name: string) =>
+    createFolder(parentPath, name)
+  );
+
+  ipcMain.handle(
+    'fs:createFile',
+    (_event, parentPath: string, name: string, initialContent?: string) =>
+      createFile(parentPath, name, initialContent)
+  );
+
+  ipcMain.handle('fs:rename', (_event, targetPath: string, newName: string) =>
+    renameItem(targetPath, newName)
+  );
+
+  ipcMain.handle(
+    'fs:copy',
+    (_event, sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
+      copyItems(sourcePaths, destDir, conflictPolicy)
+  );
+
+  ipcMain.handle(
+    'fs:move',
+    (_event, sourcePaths: string[], destDir: string, conflictPolicy?: ConflictPolicy) =>
+      moveItems(sourcePaths, destDir, conflictPolicy)
+  );
+
+  ipcMain.handle('fs:duplicate', (_event, sourcePaths: string[]) => duplicateItems(sourcePaths));
+
+  ipcMain.handle('fs:trash', (_event, targetPaths: string[]) => trashItems(targetPaths));
+
+  ipcMain.handle('fs:deletePermanent', (_event, targetPaths: string[]) =>
+    deleteItemsPermanent(targetPaths)
+  );
+
+  ipcMain.handle('fs:undo', (_event, record: UndoRecord) => undoOperation(record));
+
+  ipcMain.handle('fs:compressZip', (_event, sourcePaths: string[], destZipPath?: string) =>
+    compressToZip(sourcePaths, destZipPath)
+  );
+
+  ipcMain.handle('fs:extractZip', (_event, zipPath: string, destDir?: string) =>
+    extractZip(zipPath, destDir)
+  );
+
+  ipcMain.handle('fs:preview', (_event, targetPath: string) =>
+    readFilePreview(targetPath, listZipEntries)
+  );
+
+  ipcMain.handle('fs:properties', (_event, targetPath: string) => getItemProperties(targetPath));
+
+  ipcMain.handle('fs:checksum', (_event, filePath: string) => computeChecksum(filePath));
+
+  ipcMain.handle('fs:setReadOnly', (_event, targetPath: string, readOnly: boolean) =>
+    setReadOnly(targetPath, readOnly)
+  );
+
+  ipcMain.handle('fs:search', (_event, options: SearchQueryOptions) => searchDirectory(options));
+
+  ipcMain.handle('shell:openTerminal', (_event, targetPath: string) => openTerminal(targetPath));
+
+  ipcMain.handle('shell:openWith', (_event, filePath: string) => openWithDialog(filePath));
+
+  ipcMain.handle('shell:openRecycleBin', () => openRecycleBin());
+
+  ipcMain.handle('clipboard:writeText', async (_event, text: string) => {
+    try {
+      await writeClipboardText(String(text ?? ''));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to write to clipboard.',
+      };
+    }
+  });
+
+  ipcMain.handle('fs:watch', (_event, targetPath: string) => {
+    directoryWatcher.watch(targetPath, (changedPath) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('fs:changed', changedPath);
+      }
+    });
   });
 }
 
@@ -143,7 +277,12 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  directoryWatcher.dispose();
+});
+
 app.on('window-all-closed', () => {
+  directoryWatcher.dispose();
   if (process.platform !== 'darwin') {
     app.quit();
   }

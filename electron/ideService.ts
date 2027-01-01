@@ -1,7 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { THIS_PC_PATH, type ActionResult, type IdeConfig } from '../shared/types';
+import { openPath } from './platformShell';
 
 interface IdePresetDefinition extends IdeConfig {
   commandNames: string[];
@@ -382,4 +384,211 @@ export function launchIde(ide: IdeConfig, targetPath: string): Promise<ActionRes
       });
     }
   });
+}
+
+function findExecutableOnPath(commandName: string): string | null {
+  const pathEnv = process.env.PATH || '';
+  const pathDirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const extensions =
+    process.platform === 'win32'
+      ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
+
+  for (const dir of pathDirs) {
+    for (const ext of extensions) {
+      const candidate =
+        process.platform === 'win32' && commandName.toLowerCase().endsWith(ext.toLowerCase())
+          ? path.join(dir, commandName)
+          : path.join(dir, `${commandName}${ext}`);
+      try {
+        fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
+        return candidate;
+      } catch {
+        // Try next directory/extension
+      }
+    }
+  }
+  return null;
+}
+
+function spawnDetachedAttempt(
+  command: string,
+  args: string[],
+  cwd: string,
+  windowsHide: boolean
+): Promise<ActionResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: ActionResult) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+
+    try {
+      const child = spawn(command, args, {
+        cwd,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide,
+      });
+
+      child.once('error', (err) => {
+        finish({ ok: false, error: err.message });
+      });
+
+      child.once('spawn', () => {
+        child.unref();
+        finish({ ok: true });
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+}
+
+/**
+ * Opens an interactive terminal window rooted at `targetPath` (or its parent directory if it is a file).
+ */
+export async function openTerminal(targetPath: string): Promise<ActionResult> {
+  if (!targetPath || targetPath === THIS_PC_PATH) {
+    return {
+      ok: false,
+      error: 'Navigate into a drive or folder before opening a terminal.',
+    };
+  }
+
+  const resolved = path.resolve(targetPath);
+  let targetDir = resolved;
+  try {
+    const stat = await fsp.stat(resolved);
+    if (!stat.isDirectory()) {
+      targetDir = path.dirname(resolved);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot open terminal here: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (process.platform === 'win32') {
+    const psEscapedDir = targetDir.replaceAll("'", "''");
+    const candidates: Array<{ cmd: string; args: string[] }> = [
+      { cmd: 'wt.exe', args: ['-d', targetDir] },
+      {
+        cmd: 'powershell.exe',
+        args: ['-NoExit', '-Command', `Set-Location -LiteralPath '${psEscapedDir}'`],
+      },
+      { cmd: 'cmd.exe', args: ['/k', 'cd', '/d', targetDir] },
+    ];
+
+    let lastError = 'No Windows terminal executable was found.';
+    for (const candidate of candidates) {
+      const result = await spawnDetachedAttempt(candidate.cmd, candidate.args, targetDir, false);
+      if (result.ok) {
+        return { ok: true };
+      }
+      if (result.error) {
+        lastError = result.error;
+      }
+    }
+    return {
+      ok: false,
+      error: `Could not open terminal: ${lastError}`,
+    };
+  }
+
+  if (process.platform === 'darwin') {
+    const result = await spawnDetachedAttempt('open', ['-a', 'Terminal', targetDir], targetDir, false);
+    if (result.ok) return result;
+    return {
+      ok: false,
+      error: `Could not open Terminal: ${result.error || 'Unknown error'}`,
+    };
+  }
+
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return {
+      ok: false,
+      error: 'No graphical display or terminal emulator is available in this headless environment.',
+    };
+  }
+
+  const linuxCandidates: Array<{ cmd: string; args: string[] }> = [
+    { cmd: 'x-terminal-emulator', args: [] },
+    { cmd: 'gnome-terminal', args: [`--working-directory=${targetDir}`] },
+    { cmd: 'konsole', args: ['--workdir', targetDir] },
+    { cmd: 'xfce4-terminal', args: [`--working-directory=${targetDir}`] },
+    { cmd: 'mate-terminal', args: [`--working-directory=${targetDir}`] },
+    { cmd: 'alacritty', args: ['--working-directory', targetDir] },
+    { cmd: 'kitty', args: ['--directory', targetDir] },
+    { cmd: 'wezterm', args: ['start', '--cwd', targetDir] },
+    { cmd: 'terminator', args: [`--working-directory=${targetDir}`] },
+    { cmd: 'xterm', args: [] },
+  ];
+
+  let lastError = 'No supported terminal emulator was found on PATH.';
+  for (const candidate of linuxCandidates) {
+    const found = findExecutableOnPath(candidate.cmd);
+    if (!found) continue;
+    const result = await spawnDetachedAttempt(found, candidate.args, targetDir, false);
+    if (result.ok) {
+      return { ok: true };
+    }
+    if (result.error) {
+      lastError = result.error;
+    }
+  }
+
+  return {
+    ok: false,
+    error: `Could not open terminal: ${lastError}`,
+  };
+}
+
+/**
+ * Opens the native OS "Open With" dialog for a file on Windows, or falls back to `openPath` elsewhere.
+ */
+export async function openWithDialog(filePath: string): Promise<ActionResult> {
+  if (!filePath || filePath === THIS_PC_PATH) {
+    return {
+      ok: false,
+      error: 'Select a file before using Open With.',
+    };
+  }
+
+  const resolved = path.resolve(filePath);
+  try {
+    await fsp.access(resolved);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot open file: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (process.platform === 'win32') {
+    const result = await spawnDetachedAttempt(
+      'rundll32.exe',
+      ['shell32.dll,OpenAs_RunDLL', resolved],
+      path.dirname(resolved),
+      false
+    );
+    if (result.ok) return { ok: true };
+    return {
+      ok: false,
+      error: `Could not open "Open With" dialog: ${result.error || 'Unknown error'}`,
+    };
+  }
+
+  const errorMessage = await openPath(resolved);
+  if (errorMessage) {
+    return { ok: false, error: errorMessage };
+  }
+  return { ok: true };
 }

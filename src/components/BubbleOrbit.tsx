@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Cpu,
   File,
   FileArchive,
@@ -15,7 +16,22 @@ import {
 } from 'lucide-react';
 import { THIS_PC_PATH, type AnimationSpeed, type FsItem } from '../../shared/types';
 import { computeOrbitSlots, getBubblePurpleTint } from '../utils/orbitLayout';
+import {
+  BUBBLE_DRAG_MIME,
+  canDropPathsOnTarget,
+  formatBytes,
+  formatDateShort,
+  getActiveInternalDragPaths,
+  getDragPaths,
+  getDriveUsageRatio,
+  getFileIconCategory,
+  getItemTypeLabel,
+  parseDragPathsPayload,
+  setActiveInternalDragPaths,
+} from '../utils/sortAndFilter';
 import type { TransitionDirection } from '../hooks/useDirectory';
+
+const EMPTY_PATHS: ReadonlySet<string> = new Set();
 
 export interface BubbleOrbitProps {
   currentPath: string;
@@ -23,6 +39,8 @@ export interface BubbleOrbitProps {
   parentPath: string | null;
   items: FsItem[];
   selectedIndex: number;
+  selectedPaths?: ReadonlySet<string>;
+  cutPaths?: ReadonlySet<string>;
   maxVisibleBubbles: number;
   animationSpeed: AnimationSpeed;
   transitionDirection: TransitionDirection;
@@ -30,64 +48,36 @@ export interface BubbleOrbitProps {
   loading: boolean;
   error?: string;
   filterQuery: string;
-  onSelectIndex: (idx: number) => void;
+  onSelectIndex?: (idx: number) => void;
+  onItemClick?: (item: FsItem, index: number, e: React.MouseEvent) => void;
   onOpenItem: (item: FsItem) => void;
+  onOpenInNewTab?: (item: FsItem) => void;
+  onContextMenuItem?: (item: FsItem, index: number, e: React.MouseEvent) => void;
+  onContextMenuBackground?: (e: React.MouseEvent) => void;
+  onDropOnFolder?: (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => void;
+  onDropExternalFiles?: (files: FileList, destFolderPath: string) => void;
   onGoBack: () => void;
 }
 
-const CODE_EXTS = new Set([
-  'ts',
-  'tsx',
-  'js',
-  'jsx',
-  'mjs',
-  'cjs',
-  'py',
-  'rs',
-  'go',
-  'java',
-  'cs',
-  'cpp',
-  'c',
-  'h',
-  'html',
-  'css',
-  'scss',
-  'sql',
-  'ps1',
-  'sh',
-  'bat',
-]);
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp']);
-const ARCHIVE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2']);
-const TEXT_EXTS = new Set(['md', 'txt', 'log', 'ini', 'cfg', 'env', 'csv']);
-
-function formatBytes(bytes?: number): string {
-  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx++;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIdx]}`;
-}
-
 function renderItemIcon(item: FsItem, size: number) {
-  if (item.kind === 'drive') return <HardDrive size={size} strokeWidth={1.8} />;
-  if (item.kind === 'folder') return <Folder size={size} strokeWidth={1.8} />;
-
-  const ext = item.extension ?? '';
-  if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') {
-    return <FileJson size={size} strokeWidth={1.8} />;
+  switch (getFileIconCategory(item)) {
+    case 'drive':
+      return <HardDrive size={size} strokeWidth={1.8} />;
+    case 'folder':
+      return <Folder size={size} strokeWidth={1.8} />;
+    case 'json':
+      return <FileJson size={size} strokeWidth={1.8} />;
+    case 'code':
+      return <FileCode2 size={size} strokeWidth={1.8} />;
+    case 'image':
+      return <FileImage size={size} strokeWidth={1.8} />;
+    case 'archive':
+      return <FileArchive size={size} strokeWidth={1.8} />;
+    case 'text':
+      return <FileText size={size} strokeWidth={1.8} />;
+    default:
+      return <File size={size} strokeWidth={1.8} />;
   }
-  if (CODE_EXTS.has(ext)) return <FileCode2 size={size} strokeWidth={1.8} />;
-  if (IMAGE_EXTS.has(ext)) return <FileImage size={size} strokeWidth={1.8} />;
-  if (ARCHIVE_EXTS.has(ext)) return <FileArchive size={size} strokeWidth={1.8} />;
-  if (TEXT_EXTS.has(ext)) return <FileText size={size} strokeWidth={1.8} />;
-  return <File size={size} strokeWidth={1.8} />;
 }
 
 function getItemMetaText(item: FsItem): string {
@@ -103,12 +93,34 @@ function getItemMetaText(item: FsItem): string {
   return sizeLabel ? `${extLabel} · ${sizeLabel}` : extLabel;
 }
 
+function buildTooltipDetail(item: FsItem, actionHint: string): string {
+  const parts: string[] = [getItemTypeLabel(item)];
+  if (item.kind === 'drive') {
+    if (item.driveMeta?.freeBytes !== undefined && item.driveMeta?.totalBytes !== undefined) {
+      parts.push(
+        `${formatBytes(item.driveMeta.freeBytes)} free of ${formatBytes(item.driveMeta.totalBytes)}`
+      );
+    }
+  } else {
+    if (item.kind === 'file') {
+      const size = formatBytes(item.sizeBytes);
+      if (size) parts.push(size);
+    }
+    const modified = formatDateShort(item.modifiedMs);
+    if (modified) parts.push(modified);
+  }
+  parts.push(actionHint);
+  return parts.join(' · ');
+}
+
 export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   currentPath,
   currentDisplayName,
   parentPath,
   items,
   selectedIndex,
+  selectedPaths = EMPTY_PATHS,
+  cutPaths = EMPTY_PATHS,
   maxVisibleBubbles,
   animationSpeed,
   transitionDirection,
@@ -117,11 +129,19 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   error,
   filterQuery,
   onSelectIndex,
+  onItemClick,
   onOpenItem,
+  onOpenInNewTab,
+  onContextMenuItem,
+  onContextMenuBackground,
+  onDropOnFolder,
+  onDropExternalFiles,
   onGoBack,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
+  const lastSingleOpenRef = useRef<{ path: string; at: number } | null>(null);
   const [stageSize, setStageSize] = useState({ width: 1080, height: 620 });
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -157,6 +177,8 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
 
   const focusedSlot = slots.find((s) => s.isFocused);
   const isThisPc = currentPath === THIS_PC_PATH;
+  const canDropOnParent = Boolean(parentPath && parentPath !== THIS_PC_PATH);
+  const canDropOnStage = !isThisPc;
   const speedClass = `speed-${animationSpeed}`;
   const transitionClass =
     animationSpeed === 'reduced' || transitionDirection === 'none'
@@ -175,8 +197,103 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
     return `${count} ${count === 1 ? 'item' : 'items'}`;
   }, [error, loading, items.length, isThisPc]);
 
+  const handleDragStartItem = (item: FsItem, e: React.DragEvent) => {
+    if (item.kind === 'drive') {
+      e.preventDefault();
+      return;
+    }
+    const paths = getDragPaths(item, selectedPaths);
+    e.dataTransfer.setData(BUBBLE_DRAG_MIME, JSON.stringify(paths));
+    e.dataTransfer.setData('text/plain', paths.join('\n'));
+    e.dataTransfer.effectAllowed = 'copyMove';
+    setActiveInternalDragPaths(paths);
+  };
+
+  const handleDragEndItem = () => {
+    setActiveInternalDragPaths([]);
+    setDropTargetPath(null);
+  };
+
+  const handleTargetDragOver = (destPath: string, e: React.DragEvent, stopBubble = true) => {
+    if (!destPath || destPath === THIS_PC_PATH) return;
+    const types = e.dataTransfer.types;
+    const hasBubble = types.includes(BUBBLE_DRAG_MIME);
+    const hasFiles = types.includes('Files');
+
+    if (hasBubble) {
+      const activePaths = getActiveInternalDragPaths();
+      if (activePaths.length > 0 && !canDropPathsOnTarget(activePaths, destPath)) {
+        e.dataTransfer.dropEffect = 'none';
+        if (dropTargetPath === destPath) setDropTargetPath(null);
+        return;
+      }
+      e.preventDefault();
+      if (stopBubble) e.stopPropagation();
+      e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
+      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
+      return;
+    }
+
+    if (hasFiles && onDropExternalFiles) {
+      e.preventDefault();
+      if (stopBubble) e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
+    }
+  };
+
+  const handleTargetDragLeave = (destPath: string, e: React.DragEvent) => {
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    if (dropTargetPath === destPath) {
+      setDropTargetPath(null);
+    }
+  };
+
+  const handleTargetDrop = (destPath: string, e: React.DragEvent, stopBubble = true) => {
+    if (!destPath || destPath === THIS_PC_PATH) return;
+    const raw = e.dataTransfer.getData(BUBBLE_DRAG_MIME);
+    const hasBubble = Boolean(raw) || e.dataTransfer.types.includes(BUBBLE_DRAG_MIME);
+
+    if (hasBubble) {
+      e.preventDefault();
+      if (stopBubble) e.stopPropagation();
+      setDropTargetPath(null);
+      setActiveInternalDragPaths([]);
+      const sourcePaths = parseDragPathsPayload(raw);
+      if (sourcePaths && canDropPathsOnTarget(sourcePaths, destPath)) {
+        onDropOnFolder?.(sourcePaths, destPath, e.ctrlKey ? 'copy' : 'move');
+      }
+      return;
+    }
+
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDropExternalFiles) {
+      e.preventDefault();
+      if (stopBubble) e.stopPropagation();
+      setDropTargetPath(null);
+      onDropExternalFiles(e.dataTransfer.files, destPath);
+    }
+  };
+
   return (
-    <main ref={stageRef} className={`orbit-stage ${speedClass}`}>
+    <main
+      ref={stageRef}
+      className={`orbit-stage ${speedClass} ${canDropOnStage && dropTargetPath === currentPath ? 'is-drop-target' : ''}`}
+      onContextMenu={(e) => {
+        if (!onContextMenuBackground) return;
+        e.preventDefault();
+        onContextMenuBackground(e);
+      }}
+      onDragOver={(e) => {
+        if (canDropOnStage) handleTargetDragOver(currentPath, e, false);
+      }}
+      onDragLeave={(e) => {
+        if (canDropOnStage) handleTargetDragLeave(currentPath, e);
+      }}
+      onDrop={(e) => {
+        if (canDropOnStage) handleTargetDrop(currentPath, e, false);
+      }}
+    >
       <div className="ambient-glow" aria-hidden="true" />
       <div className="ambient-glow secondary" aria-hidden="true" />
 
@@ -262,10 +379,34 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
         {/* Center Bubble ("This PC" or active folder) */}
         <button
           type="button"
-          className={`center-bubble ${isThisPc ? 'is-root' : 'is-folder'}`}
+          className={`center-bubble ${isThisPc ? 'is-root' : 'is-folder'} ${canDropOnParent && dropTargetPath === parentPath ? 'is-drop-target' : ''}`}
           onClick={() => parentPath && onGoBack()}
+          onContextMenu={(e) => {
+            if (!onContextMenuBackground) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onContextMenuBackground(e);
+          }}
+          onDragOver={(e) => {
+            if (canDropOnParent && parentPath) handleTargetDragOver(parentPath, e);
+          }}
+          onDragLeave={(e) => {
+            if (canDropOnParent && parentPath) handleTargetDragLeave(parentPath, e);
+          }}
+          onDrop={(e) => {
+            if (canDropOnParent && parentPath) handleTargetDrop(parentPath, e);
+          }}
           disabled={!parentPath}
-          title={parentPath ? `Click to return to parent folder` : 'Root Bubble: This PC'}
+          aria-label={isThisPc ? 'This PC root bubble' : `${currentDisplayName}, click to go up`}
+          data-tooltip={isThisPc ? 'This PC' : currentPath}
+          data-tooltip-detail={
+            canDropOnParent
+              ? 'Click or Backspace to go up · Drop files to move here'
+              : parentPath
+                ? 'Click or Backspace to return to This PC'
+                : 'Root Bubble: This PC'
+          }
+          data-tooltip-placement="bottom"
         >
           <div className="center-bubble-ring" aria-hidden="true" />
           <div className="center-bubble-icon">
@@ -287,42 +428,106 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             if (!item) return null;
 
             const isFocused = slot.isFocused;
+            const isSelected = selectedPaths.has(item.path);
+            const isCut = cutPaths.has(item.path);
+            const isContainer = item.kind === 'folder' || item.kind === 'drive';
+            const isDropTarget = isContainer && dropTargetPath === item.path;
             const purpleTint = getBubblePurpleTint(item.path);
-            const driveRatio =
-              item.kind === 'drive' &&
-              item.driveMeta?.totalBytes &&
-              item.driveMeta.totalBytes > 0 &&
-              item.driveMeta.freeBytes !== undefined
-                ? Math.min(
-                    100,
-                    Math.max(
-                      0,
-                      ((item.driveMeta.totalBytes - item.driveMeta.freeBytes) /
-                        item.driveMeta.totalBytes) *
-                        100
-                    )
-                  )
-                : null;
+            const driveRatio = getDriveUsageRatio(item);
+            const tooltipDetail = buildTooltipDetail(
+              item,
+              isFocused
+                ? 'Click or Enter to open · Shift+Enter for IDE'
+                : 'Click to focus · Double-click to open · Right-click for options'
+            );
 
             return (
               <button
                 key={item.path}
                 type="button"
-                className={`orbit-bubble kind-${item.kind} tint-${purpleTint} ${isFocused ? 'is-focused' : ''}`}
+                draggable={item.kind !== 'drive'}
+                className={[
+                  'orbit-bubble',
+                  `kind-${item.kind}`,
+                  `tint-${purpleTint}`,
+                  isFocused ? 'is-focused' : '',
+                  isSelected ? 'is-selected' : '',
+                  isCut ? 'is-cut' : '',
+                  isDropTarget ? 'is-drop-target' : '',
+                  item.isHidden ? 'is-hidden' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
                 style={{
                   transform: `translate(${slot.x}px, ${slot.y}px) translate(-50%, -50%) scale(${slot.scale})`,
                   opacity: slot.opacity,
                   zIndex: slot.zIndex,
                 }}
-                onClick={() => {
+                aria-label={`${item.name}, ${getItemTypeLabel(item)}`}
+                aria-pressed={isSelected || isFocused}
+                data-tooltip={item.name}
+                data-tooltip-detail={tooltipDetail}
+                data-tooltip-placement={isFocused ? 'top' : 'auto'}
+                onClick={(e) => {
+                  const hasModifier = e.ctrlKey || e.metaKey || e.shiftKey;
+                  if (hasModifier) {
+                    if (onItemClick) {
+                      onItemClick(item, slot.itemIndex, e);
+                    } else {
+                      onSelectIndex?.(slot.itemIndex);
+                    }
+                    return;
+                  }
                   if (isFocused) {
-                    onOpenItem(item);
+                    if (e.detail === 1) {
+                      lastSingleOpenRef.current = { path: item.path, at: Date.now() };
+                      onOpenItem(item);
+                    }
+                    return;
+                  }
+                  if (onItemClick) {
+                    onItemClick(item, slot.itemIndex, e);
                   } else {
-                    onSelectIndex(slot.itemIndex);
+                    onSelectIndex?.(slot.itemIndex);
                   }
                 }}
-                onDoubleClick={() => onOpenItem(item)}
-                title={`${item.name}\n${item.path}`}
+                onDoubleClick={() => {
+                  const recent = lastSingleOpenRef.current;
+                  if (recent && recent.path === item.path && Date.now() - recent.at < 500) {
+                    lastSingleOpenRef.current = null;
+                    return;
+                  }
+                  onOpenItem(item);
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1 && isContainer) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && isContainer && onOpenInNewTab) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenInNewTab(item);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  if (!onContextMenuItem) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextMenuItem(item, slot.itemIndex, e);
+                }}
+                onDragStart={(e) => handleDragStartItem(item, e)}
+                onDragEnd={handleDragEndItem}
+                onDragOver={(e) => {
+                  if (isContainer) handleTargetDragOver(item.path, e);
+                }}
+                onDragLeave={(e) => {
+                  if (isContainer) handleTargetDragLeave(item.path, e);
+                }}
+                onDrop={(e) => {
+                  if (isContainer) handleTargetDrop(item.path, e);
+                }}
               >
                 {isFocused ? (
                   <div className="bubble-card-content">
@@ -336,10 +541,22 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                         </div>
                       )}
                     </div>
+                    {isSelected && (
+                      <span className="bubble-select-badge" aria-hidden="true">
+                        <Check size={11} strokeWidth={2.8} />
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="bubble-node-content">
-                    <div className="bubble-node-orb">{renderItemIcon(item, 19)}</div>
+                    <div className="bubble-node-orb">
+                      {renderItemIcon(item, 19)}
+                      {isSelected && (
+                        <span className="bubble-select-badge is-orb" aria-hidden="true">
+                          <Check size={10} strokeWidth={2.8} />
+                        </span>
+                      )}
+                    </div>
                     <span className="bubble-node-label">{item.name}</span>
                   </div>
                 )}

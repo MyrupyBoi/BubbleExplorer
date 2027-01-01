@@ -1,15 +1,23 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, statSync, watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { shell } from 'electron';
 import {
   THIS_PC_PATH,
   type ActionResult,
   type BreadcrumbItem,
   type DirectoryListing,
+  type FilePreviewData,
   type FsItem,
+  type ItemProperties,
+  type KnownFolderEntry,
   type ListDirectoryOptions,
 } from '../shared/types';
+import { getKnownPath, openPath, showItemInFolder, type KnownPathName } from './platformShell';
+
+export const RECYCLE_BIN_PATH = '__RECYCLE_BIN__';
 
 interface RawDriveInfo {
   name?: string;
@@ -23,6 +31,37 @@ interface RawDriveInfo {
 const DRIVE_COMMAND =
   '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { [PSCustomObject]@{ name=$_.Name; label=$_.VolumeLabel; driveType=$_.DriveType.ToString(); format=$_.DriveFormat; total=$_.TotalSize; free=$_.AvailableFreeSpace } } | ConvertTo-Json -Compress';
 
+const STAT_PASS_LIMIT = 250;
+const STAT_BATCH_CONCURRENCY = 16;
+const PREVIEW_TEXT_LIMIT_BYTES = 64 * 1024;
+const PREVIEW_IMAGE_LIMIT_BYTES = 10 * 1024 * 1024;
+const FOLDER_PROPERTIES_ENTRY_LIMIT = 25_000;
+
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+};
+
+const KNOWN_FOLDER_DEFS: Array<{
+  name: KnownPathName;
+  label: string;
+  icon: KnownFolderEntry['icon'];
+}> = [
+  { name: 'home', label: 'Home', icon: 'home' },
+  { name: 'desktop', label: 'Desktop', icon: 'desktop' },
+  { name: 'downloads', label: 'Downloads', icon: 'downloads' },
+  { name: 'documents', label: 'Documents', icon: 'documents' },
+  { name: 'pictures', label: 'Pictures', icon: 'pictures' },
+  { name: 'music', label: 'Music', icon: 'music' },
+  { name: 'videos', label: 'Videos', icon: 'videos' },
+];
+
 function formatDriveDisplayName(letter: string, label?: string): string {
   const cleanLetter = letter.replace(/\\+$/, '');
   const trimmedLabel = label?.trim();
@@ -30,6 +69,20 @@ function formatDriveDisplayName(letter: string, label?: string): string {
     return `${trimmedLabel} (${cleanLetter})`;
   }
   return `Drive (${cleanLetter})`;
+}
+
+async function readStatFsTotals(
+  targetPath: string
+): Promise<{ totalBytes?: number; freeBytes?: number }> {
+  try {
+    const stats = await fs.statfs(targetPath);
+    return {
+      totalBytes: stats.bsize * stats.blocks,
+      freeBytes: stats.bsize * stats.bavail,
+    };
+  } catch {
+    return {};
+  }
 }
 
 function queryDrivesViaPowerShell(): Promise<FsItem[]> {
@@ -88,15 +141,7 @@ async function queryDrivesFallback(): Promise<FsItem[]> {
       const drivePath = `${ch}:\\`;
       try {
         await fs.access(drivePath);
-        let totalBytes: number | undefined;
-        let freeBytes: number | undefined;
-        try {
-          const stats = await fs.statfs(drivePath);
-          totalBytes = stats.bsize * stats.blocks;
-          freeBytes = stats.bsize * stats.bavail;
-        } catch {
-          // statfs is optional on some Windows virtual/network mounts
-        }
+        const { totalBytes, freeBytes } = await readStatFsTotals(drivePath);
         return {
           name: formatDriveDisplayName(`${ch}:`),
           path: drivePath,
@@ -117,19 +162,66 @@ async function queryDrivesFallback(): Promise<FsItem[]> {
   return results.filter((item): item is FsItem => item !== null);
 }
 
-export async function listDrives(): Promise<FsItem[]> {
+async function listPosixRoots(): Promise<FsItem[]> {
+  const items: FsItem[] = [];
+  const seen = new Set<string>();
+
+  const candidates: Array<{ targetPath: string; label: string; letter: string }> = [];
   try {
-    const items = await queryDrivesViaPowerShell();
-    if (items.length > 0) {
-      return items;
+    const home = os.homedir();
+    if (home) {
+      candidates.push({ targetPath: path.resolve(home), label: 'Home', letter: '~' });
     }
   } catch {
-    // Fall through to filesystem probe fallback
+    // Ignore missing home directory
   }
-  return queryDrivesFallback();
+  candidates.push({ targetPath: path.sep, label: 'Root', letter: path.sep });
+
+  for (const candidate of candidates) {
+    if (seen.has(candidate.targetPath)) continue;
+    try {
+      const stat = await fs.stat(candidate.targetPath);
+      if (!stat.isDirectory()) continue;
+      seen.add(candidate.targetPath);
+      const { totalBytes, freeBytes } = await readStatFsTotals(candidate.targetPath);
+      items.push({
+        name: formatDriveDisplayName(candidate.letter, candidate.label),
+        path: candidate.targetPath,
+        kind: 'drive',
+        driveMeta: {
+          letter: candidate.letter,
+          label: candidate.label,
+          driveType: 'Fixed',
+          totalBytes,
+          freeBytes,
+        },
+      });
+    } catch {
+      // Skip inaccessible candidate
+    }
+  }
+
+  return items;
+}
+
+export async function listDrives(): Promise<FsItem[]> {
+  if (process.platform === 'win32') {
+    try {
+      const items = await queryDrivesViaPowerShell();
+      if (items.length > 0) {
+        return items;
+      }
+    } catch {
+      // Fall through to filesystem probe fallback
+    }
+    return queryDrivesFallback();
+  }
+
+  return listPosixRoots();
 }
 
 export function isDriveRoot(resolvedPath: string): boolean {
+  if (!resolvedPath) return false;
   const normalized = path.resolve(resolvedPath);
   const parsed = path.parse(normalized);
   return normalized.toLowerCase() === parsed.root.toLowerCase();
@@ -137,6 +229,8 @@ export function isDriveRoot(resolvedPath: string): boolean {
 
 export function buildBreadcrumbs(resolvedPath: string): BreadcrumbItem[] {
   const crumbs: BreadcrumbItem[] = [{ label: 'This PC', path: THIS_PC_PATH }];
+  if (!resolvedPath || resolvedPath === THIS_PC_PATH) return crumbs;
+
   const parsed = path.parse(resolvedPath);
   const root = parsed.root;
   if (!root) return crumbs;
@@ -159,10 +253,10 @@ export function buildBreadcrumbs(resolvedPath: string): BreadcrumbItem[] {
 function getFriendlyFsError(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'EACCES' || code === 'EPERM') {
-    return 'Access denied — Windows restricted this folder.';
+    return 'Access denied — you do not have permission to access this location.';
   }
   if (code === 'ENOENT') {
-    return 'This folder no longer exists or the drive was disconnected.';
+    return 'This path no longer exists or the drive was disconnected.';
   }
   if (code === 'ENOTDIR') {
     return 'This path is not a folder.';
@@ -170,23 +264,44 @@ function getFriendlyFsError(err: unknown): string {
   return err instanceof Error ? err.message : 'Unable to read this location.';
 }
 
-async function populateFileStats(items: FsItem[]): Promise<void> {
-  const files = items.filter((item) => item.kind === 'file');
-  if (files.length === 0 || files.length > 200) {
+function extractCreatedMs(stat: { birthtimeMs: number; ctimeMs: number }): number {
+  return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs;
+}
+
+function applyStatToItem(
+  item: FsItem,
+  stat: { size: number; mtimeMs: number; birthtimeMs: number; ctimeMs: number; mode: number }
+): void {
+  item.modifiedMs = stat.mtimeMs;
+  item.createdMs = extractCreatedMs(stat);
+  item.isReadOnly = (stat.mode & 0o222) === 0;
+  if (item.kind === 'file') {
+    item.sizeBytes = stat.size;
+  }
+}
+
+async function populateItemStats(items: FsItem[]): Promise<void> {
+  const filesToStat = items
+    .filter((item) => item.kind === 'file' && item.sizeBytes === undefined)
+    .slice(0, STAT_PASS_LIMIT);
+  const foldersToStat = items
+    .filter((item) => item.kind === 'folder' && item.modifiedMs === undefined)
+    .slice(0, STAT_PASS_LIMIT);
+  const targets = [...filesToStat, ...foldersToStat];
+
+  if (targets.length === 0) {
     return;
   }
 
-  const concurrency = 16;
-  for (let i = 0; i < files.length; i += concurrency) {
-    const batch = files.slice(i, i + concurrency);
+  for (let i = 0; i < targets.length; i += STAT_BATCH_CONCURRENCY) {
+    const batch = targets.slice(i, i + STAT_BATCH_CONCURRENCY);
     await Promise.all(
-      batch.map(async (file) => {
+      batch.map(async (entry) => {
         try {
-          const stat = await fs.stat(file.path);
-          file.sizeBytes = stat.size;
-          file.modifiedMs = stat.mtimeMs;
+          const stat = await fs.stat(entry.path);
+          applyStatToItem(entry, stat);
         } catch {
-          // Ignore individual unreadable files
+          // Ignore individual unreadable entries
         }
       })
     );
@@ -211,7 +326,7 @@ export async function listDirectory(
   const resolved = path.resolve(targetPath);
   const atRoot = isDriveRoot(resolved);
   const parentPath = atRoot ? THIS_PC_PATH : path.dirname(resolved);
-  const displayName = atRoot ? resolved.replace(/\\+$/, '') : path.basename(resolved);
+  const displayName = atRoot ? resolved.replace(/\\+$/, '') || resolved : path.basename(resolved);
   const breadcrumbs = buildBreadcrumbs(resolved);
 
   try {
@@ -226,12 +341,14 @@ export async function listDirectory(
       }
 
       const fullPath = path.join(resolved, name);
+      const isSymlink = dirent.isSymbolicLink();
       let isDir = dirent.isDirectory();
+      let symlinkStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
 
-      if (dirent.isSymbolicLink()) {
+      if (isSymlink) {
         try {
-          const stat = await fs.stat(fullPath);
-          isDir = stat.isDirectory();
+          symlinkStat = await fs.stat(fullPath);
+          isDir = symlinkStat.isDirectory();
         } catch {
           // Broken symlink — skip silently
           continue;
@@ -242,23 +359,31 @@ export async function listDirectory(
         continue;
       }
 
-      if (isDir) {
-        items.push({
-          name,
-          path: fullPath,
-          kind: 'folder',
-          isHidden,
-        });
-      } else {
-        const ext = path.extname(name);
-        items.push({
-          name,
-          path: fullPath,
-          kind: 'file',
-          extension: ext ? ext.slice(1).toLowerCase() : undefined,
-          isHidden,
-        });
+      const item: FsItem = isDir
+        ? {
+            name,
+            path: fullPath,
+            kind: 'folder',
+            isHidden,
+            isSymlink,
+          }
+        : {
+            name,
+            path: fullPath,
+            kind: 'file',
+            extension: (() => {
+              const ext = path.extname(name);
+              return ext ? ext.slice(1).toLowerCase() : undefined;
+            })(),
+            isHidden,
+            isSymlink,
+          };
+
+      if (symlinkStat) {
+        applyStatToItem(item, symlinkStat);
       }
+
+      items.push(item);
     }
 
     items.sort((a, b) => {
@@ -268,7 +393,7 @@ export async function listDirectory(
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
     });
 
-    await populateFileStats(items);
+    await populateItemStats(items);
 
     return {
       path: resolved,
@@ -293,7 +418,7 @@ export async function openFileDefault(filePath: string): Promise<ActionResult> {
   if (!filePath || filePath === THIS_PC_PATH) {
     return { ok: false, error: 'Cannot open "This PC" as a file.' };
   }
-  const errorMessage = await shell.openPath(path.resolve(filePath));
+  const errorMessage = await openPath(path.resolve(filePath));
   if (errorMessage) {
     return { ok: false, error: errorMessage };
   }
@@ -306,9 +431,542 @@ export async function revealInExplorer(targetPath: string): Promise<ActionResult
   }
   const resolved = path.resolve(targetPath);
   if (isDriveRoot(resolved)) {
-    const err = await shell.openPath(resolved);
+    const err = await openPath(resolved);
     return err ? { ok: false, error: err } : { ok: true };
   }
-  shell.showItemInFolder(resolved);
+  showItemInFolder(resolved);
   return { ok: true };
+}
+
+function expandEnvVars(input: string): string {
+  return input.replace(/%([^%]+)%/g, (match, rawKey: string) => {
+    const targetKey = rawKey.toLowerCase();
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.toLowerCase() === targetKey && typeof value === 'string') {
+        return value;
+      }
+    }
+    return match;
+  });
+}
+
+function stripSurroundingQuotes(input: string): string {
+  const trimmed = input.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+export async function resolvePathInput(
+  rawInput: string
+): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const cleaned = stripSurroundingQuotes(rawInput ?? '');
+  if (!cleaned) {
+    return { ok: false, error: 'Please enter a folder path.' };
+  }
+
+  const lower = cleaned.toLowerCase();
+  if (lower === 'this pc' || lower === THIS_PC_PATH.toLowerCase()) {
+    return { ok: true, path: THIS_PC_PATH };
+  }
+
+  let expanded = expandEnvVars(cleaned);
+  if (expanded === '~') {
+    expanded = os.homedir();
+  } else if (expanded.startsWith('~/')) {
+    expanded = path.join(os.homedir(), expanded.slice(2));
+  } else if (expanded.startsWith('~\\')) {
+    expanded = path.join(os.homedir(), expanded.slice(2).replace(/\\/g, path.sep));
+  }
+
+  const resolved = path.resolve(expanded);
+  try {
+    const stat = await fs.stat(resolved);
+    if (!stat.isDirectory()) {
+      return { ok: false, error: 'That path points to a file, not a folder.' };
+    }
+    return { ok: true, path: resolved };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') {
+      return { ok: false, error: `Folder not found: ${cleaned}` };
+    }
+    return { ok: false, error: getFriendlyFsError(err) };
+  }
+}
+
+export async function getKnownFolders(): Promise<KnownFolderEntry[]> {
+  const entries: KnownFolderEntry[] = [
+    { id: 'this-pc', label: 'This PC', path: THIS_PC_PATH, icon: 'thispc' },
+  ];
+
+  for (const def of KNOWN_FOLDER_DEFS) {
+    const candidate = getKnownPath(def.name);
+    if (!candidate) continue;
+    try {
+      const stat = await fs.stat(candidate);
+      if (stat.isDirectory()) {
+        entries.push({
+          id: def.name,
+          label: def.label,
+          path: candidate,
+          icon: def.icon,
+        });
+      }
+    } catch {
+      // Skip inaccessible known folder
+    }
+  }
+
+  entries.push({
+    id: 'recycle-bin',
+    label: 'Recycle Bin',
+    path: RECYCLE_BIN_PATH,
+    icon: 'trash',
+  });
+
+  return entries;
+}
+
+function spawnDetachedQuiet(command: string, args: string[]): Promise<ActionResult> {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      let settled = false;
+      child.once('error', (err) => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, error: err.message });
+        }
+      });
+      child.once('spawn', () => {
+        if (!settled) {
+          settled = true;
+          child.unref();
+          resolve({ ok: true });
+        }
+      });
+    } catch (err) {
+      resolve({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to open Recycle Bin.',
+      });
+    }
+  });
+}
+
+export async function openRecycleBin(): Promise<ActionResult> {
+  if (process.platform === 'win32') {
+    // Avoid platformShell.openPath because it applies path.resolve() to shell: URIs.
+    return spawnDetachedQuiet('explorer.exe', ['shell:RecycleBinFolder']);
+  }
+
+  const xdgData = process.env.XDG_DATA_HOME?.trim();
+  const trashDir = xdgData
+    ? path.join(xdgData, 'Trash', 'files')
+    : path.join(os.homedir(), '.local', 'share', 'Trash', 'files');
+
+  try {
+    const stat = await fs.stat(trashDir);
+    if (!stat.isDirectory()) {
+      return { ok: false, error: 'Trash folder is not available on this system.' };
+    }
+    const err = await openPath(trashDir);
+    return err ? { ok: false, error: err } : { ok: true };
+  } catch {
+    return { ok: false, error: 'Trash folder is empty or has not been created yet.' };
+  }
+}
+
+export async function readFilePreview(
+  targetPath: string,
+  zipLister?: (p: string) => Promise<Array<{ path: string; sizeBytes: number; isDirectory: boolean }>>
+): Promise<FilePreviewData> {
+  if (!targetPath || targetPath === THIS_PC_PATH) {
+    try {
+      const drives = await listDrives();
+      return { ok: true, kind: 'drive', childCount: drives.length };
+    } catch (err) {
+      return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
+    }
+  }
+
+  const resolved = path.resolve(targetPath);
+  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stat = await fs.stat(resolved);
+  } catch (err) {
+    return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
+  }
+
+  if (stat.isDirectory()) {
+    try {
+      const entries = await fs.readdir(resolved);
+      return { ok: true, kind: 'folder', childCount: entries.length };
+    } catch (err) {
+      return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
+    }
+  }
+
+  const ext = path.extname(resolved).slice(1).toLowerCase();
+  if (ext === 'zip') {
+    if (!zipLister) {
+      return { ok: true, kind: 'archive', archiveEntries: [] };
+    }
+    try {
+      const archiveEntries = await zipLister(resolved);
+      return { ok: true, kind: 'archive', archiveEntries };
+    } catch (err) {
+      return {
+        ok: false,
+        kind: 'error',
+        error: err instanceof Error ? err.message : 'Unable to read ZIP archive.',
+      };
+    }
+  }
+
+  const mimeType = IMAGE_MIME_TYPES[ext];
+  if (mimeType) {
+    if (stat.size > PREVIEW_IMAGE_LIMIT_BYTES) {
+      return {
+        ok: false,
+        kind: 'error',
+        error: 'Image is too large to preview (exceeds 10 MB limit).',
+      };
+    }
+    try {
+      const buffer = await fs.readFile(resolved);
+      return {
+        ok: true,
+        kind: 'image',
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
+      };
+    } catch (err) {
+      return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
+    }
+  }
+
+  if (stat.size === 0) {
+    return { ok: true, kind: 'text', text: '', truncated: false };
+  }
+
+  const bytesToRead = Math.min(stat.size, PREVIEW_TEXT_LIMIT_BYTES);
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  try {
+    handle = await fs.open(resolved, 'r');
+    const buffer = Buffer.alloc(bytesToRead);
+    const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0);
+    const slice = buffer.subarray(0, bytesRead);
+    if (slice.includes(0)) {
+      return { ok: true, kind: 'binary' };
+    }
+    return {
+      ok: true,
+      kind: 'text',
+      text: slice.toString('utf8'),
+      truncated: stat.size > PREVIEW_TEXT_LIMIT_BYTES,
+    };
+  } catch (err) {
+    return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function computeFolderTotals(
+  rootDir: string
+): Promise<{ sizeBytes: number; fileCount: number; folderCount: number }> {
+  let sizeBytes = 0;
+  let fileCount = 0;
+  let folderCount = 0;
+  let scanned = 0;
+
+  const stack: string[] = [rootDir];
+  const visitedDirs = new Set<string>();
+
+  try {
+    visitedDirs.add(await fs.realpath(rootDir));
+  } catch {
+    visitedDirs.add(rootDir);
+  }
+
+  while (stack.length > 0 && scanned < FOLDER_PROPERTIES_ENTRY_LIMIT) {
+    const current = stack.pop()!;
+    let dirents;
+    try {
+      dirents = await fs.readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const dirent of dirents) {
+      if (scanned >= FOLDER_PROPERTIES_ENTRY_LIMIT) {
+        break;
+      }
+      scanned += 1;
+      const entryPath = path.join(current, dirent.name);
+
+      if (dirent.isSymbolicLink()) {
+        // Skip recursing into symlink targets to avoid cycles and double counting
+        continue;
+      }
+
+      if (dirent.isDirectory()) {
+        folderCount += 1;
+        try {
+          const real = await fs.realpath(entryPath);
+          if (!visitedDirs.has(real)) {
+            visitedDirs.add(real);
+            stack.push(entryPath);
+          }
+        } catch {
+          // Ignore unreadable directory
+        }
+      } else {
+        fileCount += 1;
+        try {
+          const st = await fs.stat(entryPath);
+          sizeBytes += st.size;
+        } catch {
+          // Ignore unreadable file
+        }
+      }
+    }
+  }
+
+  return { sizeBytes, fileCount, folderCount };
+}
+
+export async function getItemProperties(
+  targetPath: string
+): Promise<{ ok: boolean; properties?: ItemProperties; error?: string }> {
+  if (!targetPath || targetPath === THIS_PC_PATH) {
+    return { ok: false, error: 'Properties are not available for This PC.' };
+  }
+
+  const resolved = path.resolve(targetPath);
+  let lstat: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    lstat = await fs.lstat(resolved);
+  } catch (err) {
+    return { ok: false, error: getFriendlyFsError(err) };
+  }
+
+  const isSymlink = lstat.isSymbolicLink();
+  let stat = lstat;
+  if (isSymlink) {
+    try {
+      stat = await fs.stat(resolved);
+    } catch {
+      // Keep lstat metadata for broken symlinks
+    }
+  }
+
+  const atRoot = isDriveRoot(resolved);
+  const name = atRoot ? resolved.replace(/\\+$/, '') || resolved : path.basename(resolved);
+  const isHidden = name.startsWith('.') || name.startsWith('$');
+  const isReadOnly = (stat.mode & 0o222) === 0;
+  const createdMs = extractCreatedMs(stat);
+  const modifiedMs = stat.mtimeMs;
+  const accessedMs = stat.atimeMs;
+
+  if (atRoot) {
+    const drives = await listDrives();
+    const matched = drives.find(
+      (d) => d.path.toLowerCase() === resolved.toLowerCase()
+    );
+    let driveMeta = matched?.driveMeta;
+    if (!driveMeta) {
+      const totals = await readStatFsTotals(resolved);
+      driveMeta = {
+        letter: resolved.replace(/\\+$/, '') || resolved,
+        label: '',
+        driveType: 'Fixed',
+        totalBytes: totals.totalBytes,
+        freeBytes: totals.freeBytes,
+      };
+    }
+    const usedBytes =
+      typeof driveMeta.totalBytes === 'number' && typeof driveMeta.freeBytes === 'number'
+        ? Math.max(0, driveMeta.totalBytes - driveMeta.freeBytes)
+        : 0;
+    return {
+      ok: true,
+      properties: {
+        name: matched?.name ?? name,
+        path: resolved,
+        kind: 'drive',
+        sizeBytes: usedBytes,
+        createdMs,
+        modifiedMs,
+        accessedMs,
+        isReadOnly,
+        isHidden,
+        isSymlink,
+        driveMeta,
+      },
+    };
+  }
+
+  if (stat.isDirectory()) {
+    const totals = await computeFolderTotals(resolved);
+    return {
+      ok: true,
+      properties: {
+        name,
+        path: resolved,
+        kind: 'folder',
+        sizeBytes: totals.sizeBytes,
+        fileCount: totals.fileCount,
+        folderCount: totals.folderCount,
+        createdMs,
+        modifiedMs,
+        accessedMs,
+        isReadOnly,
+        isHidden,
+        isSymlink,
+      },
+    };
+  }
+
+  const ext = path.extname(name);
+  return {
+    ok: true,
+    properties: {
+      name,
+      path: resolved,
+      kind: 'file',
+      extension: ext ? ext.slice(1).toLowerCase() : undefined,
+      sizeBytes: stat.size,
+      createdMs,
+      modifiedMs,
+      accessedMs,
+      isReadOnly,
+      isHidden,
+      isSymlink,
+    },
+  };
+}
+
+export async function computeChecksum(
+  filePath: string
+): Promise<{ ok: boolean; sha256?: string; error?: string }> {
+  if (!filePath || filePath === THIS_PC_PATH) {
+    return { ok: false, error: 'Select a file to compute its checksum.' };
+  }
+
+  const resolved = path.resolve(filePath);
+  try {
+    const stat = await fs.stat(resolved);
+    if (stat.isDirectory()) {
+      return { ok: false, error: 'Cannot compute a SHA-256 checksum for a folder.' };
+    }
+  } catch (err) {
+    return { ok: false, error: getFriendlyFsError(err) };
+  }
+
+  return new Promise((resolve) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(resolved);
+    stream.on('data', (chunk) => {
+      hash.update(chunk);
+    });
+    stream.once('error', (err) => {
+      resolve({ ok: false, error: getFriendlyFsError(err) });
+    });
+    stream.once('end', () => {
+      resolve({ ok: true, sha256: hash.digest('hex') });
+    });
+  });
+}
+
+export async function setReadOnly(targetPath: string, readOnly: boolean): Promise<ActionResult> {
+  if (!targetPath || targetPath === THIS_PC_PATH) {
+    return { ok: false, error: 'Cannot change read-only attribute for This PC.' };
+  }
+
+  const resolved = path.resolve(targetPath);
+  try {
+    const stat = await fs.stat(resolved);
+    const baseMode = stat.mode & 0o777;
+    const nextMode = readOnly ? baseMode & ~0o222 : baseMode | 0o200;
+    await fs.chmod(resolved, nextMode);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: getFriendlyFsError(err) };
+  }
+}
+
+export class DirectoryWatcher {
+  private watcher: FSWatcher | null = null;
+  private activePath: string | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private readonly debounceMs: number;
+
+  constructor(debounceMs = 250) {
+    this.debounceMs = debounceMs;
+  }
+
+  get watchedPath(): string | null {
+    return this.activePath;
+  }
+
+  watch(dirPath: string, onChange: (changedPath: string) => void): void {
+    this.dispose();
+
+    if (!dirPath || dirPath === THIS_PC_PATH || dirPath === RECYCLE_BIN_PATH) {
+      return;
+    }
+
+    const resolved = path.resolve(dirPath);
+    try {
+      if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+        return;
+      }
+      const watcher = fsWatch(resolved, { persistent: false }, () => {
+        if (this.timer) {
+          clearTimeout(this.timer);
+        }
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          if (this.activePath === resolved) {
+            onChange(resolved);
+          }
+        }, this.debounceMs);
+      });
+      watcher.once('error', () => {
+        this.dispose();
+      });
+      this.watcher = watcher;
+      this.activePath = resolved;
+    } catch {
+      this.dispose();
+    }
+  }
+
+  dispose(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.watcher = null;
+    }
+    this.activePath = null;
+  }
 }

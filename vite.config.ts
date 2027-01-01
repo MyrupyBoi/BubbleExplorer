@@ -1,10 +1,229 @@
-import { defineConfig } from 'vite';
+import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import type {
+  AppSettings,
+  ConflictPolicy,
+  ListDirectoryOptions,
+  SearchQueryOptions,
+  UndoRecord,
+} from './shared/types';
+import { compressToZip, extractZip, listZipEntries } from './electron/archiveService';
+import {
+  copyItems,
+  createFile,
+  createFolder,
+  deleteItemsPermanent,
+  duplicateItems,
+  moveItems,
+  renameItem,
+  trashItems,
+  undoOperation,
+} from './electron/fsOperations';
+import {
+  computeChecksum,
+  getItemProperties,
+  getKnownFolders,
+  listDirectory,
+  openFileDefault,
+  openRecycleBin,
+  readFilePreview,
+  resolvePathInput,
+  revealInExplorer,
+  setReadOnly,
+} from './electron/fsService';
+import {
+  detectInstalledIdes,
+  launchIde,
+  openTerminal,
+  openWithDialog,
+} from './electron/ideService';
+import { getUserDataPath, writeClipboardText } from './electron/platformShell';
+import { searchDirectory } from './electron/searchService';
+import { createDefaultSettings, loadSettings, saveSettings } from './electron/settingsStore';
+
+const DEV_API_PREFIX = '/__bubble_dev_api/';
+
+function readJsonBody(req: IncomingMessage): Promise<{ args?: unknown[] }> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const maxBytes = 8 * 1024 * 1024;
+
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        reject(new Error('Request body too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({ args: [] });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          resolve(parsed as { args?: unknown[] });
+        } else {
+          reject(new Error('Invalid JSON payload; expected an object with an args array.'));
+        }
+      } catch {
+        reject(new Error('Malformed JSON request body.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(body);
+}
+
+function createBubbleDevApiPlugin(): Plugin {
+  const settingsFilePath = path.join(getUserDataPath(), 'settings.json');
+  let devSettings: AppSettings = loadSettings(settingsFilePath).settings;
+
+  const handlers: Record<string, (args: unknown[]) => Promise<unknown> | unknown> = {
+    listDirectory: (args) =>
+      listDirectory(args[0] as string, args[1] as ListDirectoryOptions),
+    openFile: (args) => openFileDefault(args[0] as string),
+    revealInExplorer: (args) => revealInExplorer(args[0] as string),
+    detectIdes: () => detectInstalledIdes(devSettings.customIdes),
+    openInIde: async (args) => {
+      const ideId = args[0] as string;
+      const targetPath = args[1] as string;
+      const ides = await detectInstalledIdes(devSettings.customIdes);
+      const chosen = ides.find((i) => i.id === ideId) ?? ides[0];
+      if (!chosen) {
+        return { ok: false, error: 'No IDE configured. Open Settings to select an IDE.' };
+      }
+      return launchIde(chosen, targetPath);
+    },
+    pickExecutable: () => null,
+    getSettings: () => {
+      devSettings = loadSettings(settingsFilePath).settings;
+      return devSettings;
+    },
+    saveSettings: (args) => {
+      devSettings = saveSettings(settingsFilePath, args[0] as AppSettings);
+      return devSettings;
+    },
+    resetSettings: () => {
+      devSettings = saveSettings(settingsFilePath, createDefaultSettings());
+      return devSettings;
+    },
+    minimizeWindow: () => undefined,
+    resolvePathInput: (args) => resolvePathInput(args[0] as string),
+    getKnownFolders: () => getKnownFolders(),
+    createFolder: (args) => createFolder(args[0] as string, args[1] as string),
+    createFile: (args) =>
+      createFile(args[0] as string, args[1] as string, args[2] as string | undefined),
+    renameItem: (args) => renameItem(args[0] as string, args[1] as string),
+    copyItems: (args) =>
+      copyItems(args[0] as string[], args[1] as string, args[2] as ConflictPolicy | undefined),
+    moveItems: (args) =>
+      moveItems(args[0] as string[], args[1] as string, args[2] as ConflictPolicy | undefined),
+    duplicateItems: (args) => duplicateItems(args[0] as string[]),
+    trashItems: (args) => trashItems(args[0] as string[]),
+    deleteItemsPermanent: (args) => deleteItemsPermanent(args[0] as string[]),
+    undoOperation: (args) => undoOperation(args[0] as UndoRecord),
+    compressToZip: (args) =>
+      compressToZip(args[0] as string[], args[1] as string | undefined),
+    extractZip: (args) =>
+      extractZip(args[0] as string, args[1] as string | undefined),
+    readFilePreview: (args) => readFilePreview(args[0] as string, listZipEntries),
+    getItemProperties: (args) => getItemProperties(args[0] as string),
+    computeChecksum: (args) => computeChecksum(args[0] as string),
+    setReadOnly: (args) => setReadOnly(args[0] as string, Boolean(args[1])),
+    searchDirectory: (args) => searchDirectory(args[0] as SearchQueryOptions),
+    openTerminal: (args) => openTerminal(args[0] as string),
+    openWithDialog: (args) => openWithDialog(args[0] as string),
+    openRecycleBin: () => openRecycleBin(),
+    writeClipboardText: async (args) => {
+      try {
+        await writeClipboardText(String(args[0] ?? ''));
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to write to clipboard.',
+        };
+      }
+    },
+    watchDirectory: () => undefined,
+  };
+
+  return {
+    name: 'bubble-explorer-dev-api',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? '';
+        const pathname = rawUrl.split('?')[0];
+        if (!pathname.startsWith(DEV_API_PREFIX)) {
+          next();
+          return;
+        }
+
+        const method = pathname.slice(DEV_API_PREFIX.length);
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'Method Not Allowed. Use POST.' });
+          return;
+        }
+
+        if (!Object.prototype.hasOwnProperty.call(handlers, method)) {
+          sendJson(res, 404, { error: `Unknown dev API method: ${method}` });
+          return;
+        }
+        const handler = handlers[method];
+
+        let args: unknown[];
+        try {
+          const body = await readJsonBody(req);
+          if (body.args !== undefined && !Array.isArray(body.args)) {
+            sendJson(res, 400, { error: 'Expected body.args to be an array.' });
+            return;
+          }
+          args = body.args ?? [];
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : 'Invalid request body.',
+          });
+          return;
+        }
+
+        try {
+          const result = await handler(args);
+          if (result === undefined) {
+            res.statusCode = 204;
+            res.end();
+            return;
+          }
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 500, {
+            error: err instanceof Error ? err.message : 'Internal dev API error.',
+          });
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), createBubbleDevApiPlugin()],
   base: './',
   server: {
+    host: '127.0.0.1',
     port: 5173,
     strictPort: true,
   },

@@ -13,6 +13,8 @@ export interface UseKeybindsOptions {
   invertScroll: boolean;
   scrollSensitivity: ScrollSensitivity;
   disabled?: boolean;
+  allowSettingsToggle?: boolean;
+  captureWheel?: boolean;
   onAction: (action: KeybindAction) => void;
 }
 
@@ -24,6 +26,53 @@ const WHEEL_THRESHOLD: Record<ScrollSensitivity, number> = {
 
 const WHEEL_COOLDOWN_MS = 45;
 const WHEEL_IDLE_RESET_MS = 180;
+
+// Ordered from most specific modifier combinations to least specific across all 43 actions.
+const ORDERED_ACTIONS: KeybindAction[] = [
+  'openSettings',
+  'prevTab',
+  'nextTab',
+  'openCurrentInIde',
+  'newFolder',
+  'copyPath',
+  'deepSearch',
+  'compressZip',
+  'deletePermanent',
+  'openInIde',
+  'showProperties',
+  'togglePreview',
+  'navHistoryBack',
+  'navHistoryForward',
+  'focusAddressBar',
+  'refreshDir',
+  'newTab',
+  'closeTab',
+  'newFile',
+  'copyItems',
+  'cutItems',
+  'pasteItems',
+  'duplicateItems',
+  'undoAction',
+  'selectAll',
+  'openInExplorer',
+  'toggleFoldersOnly',
+  'toggleHidden',
+  'toggleQuickAccess',
+  'openTerminal',
+  'viewOrbit',
+  'viewDetails',
+  'viewGrid',
+  'renameItem',
+  'trashItems',
+  'toggleSelectFocused',
+  'quickFilter',
+  'goRoot',
+  'goBack',
+  'scrollNext',
+  'scrollPrev',
+  'openFolder',
+  'openFile',
+];
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -37,6 +86,8 @@ export function useKeybinds({
   invertScroll,
   scrollSensitivity,
   disabled = false,
+  allowSettingsToggle = false,
+  captureWheel = true,
   onAction,
 }: UseKeybindsOptions): void {
   const onActionRef = useRef(onAction);
@@ -44,12 +95,16 @@ export function useKeybinds({
   const invertRef = useRef(invertScroll);
   const sensitivityRef = useRef(scrollSensitivity);
   const disabledRef = useRef(disabled);
+  const allowSettingsRef = useRef(allowSettingsToggle);
+  const captureWheelRef = useRef(captureWheel);
 
   onActionRef.current = onAction;
   keybindsRef.current = keybinds;
   invertRef.current = invertScroll;
   sensitivityRef.current = scrollSensitivity;
   disabledRef.current = disabled;
+  allowSettingsRef.current = allowSettingsToggle;
+  captureWheelRef.current = captureWheel;
 
   useEffect(() => {
     let deltaAccum = 0;
@@ -59,27 +114,10 @@ export function useKeybinds({
     const dispatchForBinding = (binding: string, e: Event): boolean => {
       const binds = keybindsRef.current;
 
-      // Priority order so more specific modifier combos run cleanly
-      const orderedActions: KeybindAction[] = [
-        'openSettings',
-        'openCurrentInIde',
-        'openInIde',
-        'openInExplorer',
-        'toggleFoldersOnly',
-        'toggleHidden',
-        'quickFilter',
-        'goRoot',
-        'goBack',
-        'scrollNext',
-        'scrollPrev',
-        'openFolder',
-        'openFile',
-      ];
-
-      for (const action of orderedActions) {
+      for (const action of ORDERED_ACTIONS) {
         if (!matchesBinding(binding, binds[action] ?? [])) continue;
 
-        if (disabledRef.current && action !== 'openSettings') {
+        if (disabledRef.current && !(action === 'openSettings' && allowSettingsRef.current)) {
           return false;
         }
 
@@ -99,7 +137,10 @@ export function useKeybinds({
       if (!binding) return;
 
       if (disabledRef.current) {
-        if (matchesBinding(binding, keybindsRef.current.openSettings ?? [])) {
+        if (
+          allowSettingsRef.current &&
+          matchesBinding(binding, keybindsRef.current.openSettings ?? [])
+        ) {
           e.preventDefault();
           onActionRef.current('openSettings');
         }
@@ -107,7 +148,7 @@ export function useKeybinds({
       }
 
       if (isTypingTarget(e.target)) {
-        // Still allow Ctrl+, to toggle settings while typing
+        // Still allow Ctrl+, to toggle settings while typing inside toolbar inputs
         if (matchesBinding(binding, keybindsRef.current.openSettings ?? [])) {
           e.preventDefault();
           onActionRef.current('openSettings');
@@ -119,7 +160,7 @@ export function useKeybinds({
     };
 
     const handleWheel = (e: WheelEvent) => {
-      if (disabledRef.current) return;
+      if (disabledRef.current || !captureWheelRef.current) return;
       if (isTypingTarget(e.target)) return;
       if (Math.abs(e.deltaY) < 0.01) return;
 

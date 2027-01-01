@@ -1,13 +1,80 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { THIS_PC_PATH, type AppSettings, type FsItem, type IdeConfig, type KeybindAction } from '../shared/types';
-import { cloneDefaultKeybinds } from '../shared/keybinds';
+import {
+  Archive,
+  Clipboard,
+  ClipboardPaste,
+  Code2,
+  Copy,
+  CopyPlus,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileArchive,
+  FilePlus,
+  FolderOpen,
+  FolderPlus,
+  FolderSearch,
+  Info,
+  LayoutGrid,
+  List,
+  Orbit,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Scissors,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  THIS_PC_PATH,
+  type AppSettings,
+  type BreadcrumbItem,
+  type ConflictPolicy,
+  type DirectoryListing,
+  type FileConflictItem,
+  type FilePreviewData,
+  type FsItem,
+  type IdeConfig,
+  type ItemProperties,
+  type KeybindAction,
+  type KnownFolderEntry,
+  type SortField,
+  type UndoRecord,
+  type ViewMode,
+} from '../shared/types';
+import { cloneDefaultKeybinds, formatBindingForDisplay } from '../shared/keybinds';
+import { bubbleApi } from './utils/bubbleApi';
+import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
 import { useDirectory } from './hooks/useDirectory';
+import { useExplorerTabs } from './hooks/useExplorerTabs';
 import { useKeybinds } from './hooks/useKeybinds';
-import { TitleBar } from './components/TitleBar';
+import { TooltipProvider } from './components/Tooltip';
+import { TitleBar, type ExplorerTabSummary } from './components/TitleBar';
+import { QuickAccessRail } from './components/QuickAccessRail';
 import { BubbleOrbit } from './components/BubbleOrbit';
+import { DetailsView } from './components/DetailsView';
+import { GridView } from './components/GridView';
+import { PreviewPane } from './components/PreviewPane';
 import { ActionHud } from './components/ActionHud';
+import { StatusBar } from './components/StatusBar';
+import { ContextMenu, type ContextMenuEntry } from './components/ContextMenu';
+import {
+  ConfirmDeleteModal,
+  ConflictResolutionModal,
+  CreateEntryModal,
+  RenameModal,
+} from './components/FileDialogs';
+import { PropertiesModal } from './components/PropertiesModal';
+import { SearchResultsOverlay } from './components/SearchResultsOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { Toast, type ToastMessage } from './components/Toast';
+
+const MAX_RECENT_FOLDERS = 8;
+const MAX_UNDO_STACK = 30;
+const MAX_THUMB_CACHE = 120;
 
 const FALLBACK_SETTINGS: AppSettings = {
   version: 1,
@@ -32,16 +99,112 @@ const FALLBACK_SETTINGS: AppSettings = {
   recentFolders: [],
 };
 
+interface ClipboardState {
+  mode: 'copy' | 'cut';
+  paths: string[];
+}
+
+interface UndoEntry {
+  label: string;
+  record: UndoRecord;
+}
+
+interface ConflictState {
+  conflicts: FileConflictItem[];
+  operation: 'copy' | 'move';
+  sourcePaths: string[];
+  destDir: string;
+  clearClipboardOnDone: boolean;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  ariaLabel: string;
+  entries: ContextMenuEntry[];
+}
+
+interface PropertiesState {
+  item: FsItem;
+  properties: ItemProperties | null;
+  loading: boolean;
+  error?: string;
+  checksum: string | null;
+  checksumLoading: boolean;
+}
+
+function normalizePathKey(p: string): string {
+  return p.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function getParentDirectoryPath(targetPath: string): string {
+  const cleaned = targetPath.replace(/[\\/]+$/, '');
+  const lastSlash = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  if (lastSlash < 0) return THIS_PC_PATH;
+  if (lastSlash === 0) return '/';
+  const parent = cleaned.slice(0, lastSlash);
+  if (/^[a-zA-Z]:$/.test(parent)) {
+    return `${parent}\\`;
+  }
+  return parent;
+}
+
+function firstKey(bindings: string[] | undefined): string | undefined {
+  if (!bindings || bindings.length === 0) return undefined;
+  return formatBindingForDisplay(bindings[0]);
+}
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [ides, setIdes] = useState<IdeConfig[]>([]);
+  const [knownFolders, setKnownFolders] = useState<KnownFolderEntry[]>([]);
   const [scanningIdes, setScanningIdes] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // Address bar editing state
+  const [isEditingAddress, setIsEditingAddress] = useState(false);
+  const [addressError, setAddressError] = useState<string | null>(null);
+
+  // Clipboard & Undo state
+  const [clipboard, setClipboard] = useState<ClipboardState | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+
+  // Overlays & Dialogs
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ mode: 'folder' | 'file' } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<FsItem | null>(null);
+  const [deleteConfirmItems, setDeleteConfirmItems] = useState<FsItem[] | null>(null);
+  const [conflictState, setConflictState] = useState<ConflictState | null>(null);
+  const [propertiesState, setPropertiesState] = useState<PropertiesState | null>(null);
+
+  // Preview pane state
+  const [previewData, setPreviewData] = useState<FilePreviewData | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Deep Search overlay state
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<FsItem[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchTruncated, setSearchTruncated] = useState(false);
+  const [searchError, setSearchError] = useState<string | undefined>(undefined);
+
   const filterInputRef = useRef<HTMLInputElement>(null);
+  const addressInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const settingsRef = useRef<AppSettings>(FALLBACK_SETTINGS);
+  const previewReqRef = useRef(0);
+  const searchReqRef = useRef(0);
+  const propsReqRef = useRef(0);
+  const thumbCacheRef = useRef<Map<string, string | null>>(new Map());
+
+  settingsRef.current = settings;
 
   const showToast = useCallback((kind: ToastMessage['kind'], text: string) => {
     if (toastTimerRef.current !== null) {
@@ -54,10 +217,32 @@ export const App: React.FC = () => {
     }, 2800);
   }, []);
 
+  const persistSettings = useCallback(
+    async (next: AppSettings, showErrors = true) => {
+      setSettings(next);
+      settingsRef.current = next;
+      try {
+        const saved = await bubbleApi.saveSettings(next);
+        setSettings(saved);
+        settingsRef.current = saved;
+      } catch (err) {
+        if (showErrors) {
+          showToast('error', err instanceof Error ? err.message : 'Could not save settings.');
+        }
+      }
+    },
+    [showToast]
+  );
+
+  const handleUpdateSettings = useCallback(
+    (next: AppSettings) => persistSettings(next, true),
+    [persistSettings]
+  );
+
   const scanIdes = useCallback(async () => {
     setScanningIdes(true);
     try {
-      const detected = await window.bubbleApi.detectIdes();
+      const detected = await bubbleApi.detectIdes();
       setIdes(detected);
     } catch {
       // Keep prior IDE list
@@ -70,13 +255,16 @@ export const App: React.FC = () => {
     let active = true;
     void (async () => {
       try {
-        const [loadedSettings, detectedIdes] = await Promise.all([
-          window.bubbleApi.getSettings(),
-          window.bubbleApi.detectIdes(),
+        const [loadedSettings, detectedIdes, folders] = await Promise.all([
+          bubbleApi.getSettings(),
+          bubbleApi.detectIdes(),
+          bubbleApi.getKnownFolders().catch(() => [] as KnownFolderEntry[]),
         ]);
         if (!active) return;
         setSettings(loadedSettings);
+        settingsRef.current = loadedSettings;
         setIdes(detectedIdes);
+        setKnownFolders(folders);
       } catch (err) {
         if (active) {
           showToast('error', err instanceof Error ? err.message : 'Failed to load settings.');
@@ -93,33 +281,302 @@ export const App: React.FC = () => {
     };
   }, [showToast]);
 
-  const activeIde = useMemo(
-    () => ides.find((i) => i.id === settings.selectedIdeId) ?? ides[0],
-    [ides, settings.selectedIdeId]
+  const explorerTabs = useExplorerTabs(settings.defaultViewMode);
+  const viewMode = explorerTabs.activeViewMode;
+
+  const pushUndo = useCallback((label: string, record: UndoRecord | undefined) => {
+    if (!record) return;
+    setUndoStack((prev) => [{ label, record }, ...prev].slice(0, MAX_UNDO_STACK));
+  }, []);
+
+  const syncRecentFolders = useCallback(
+    (listing: DirectoryListing) => {
+      if (listing.error || listing.path === THIS_PC_PATH) return;
+      const cur = settingsRef.current;
+      const key = normalizePathKey(listing.path);
+      if (cur.recentFolders[0] && normalizePathKey(cur.recentFolders[0].path) === key) {
+        return;
+      }
+      const nextRecent: BreadcrumbItem[] = [
+        { label: listing.displayName || listing.path, path: listing.path },
+        ...cur.recentFolders.filter((entry) => normalizePathKey(entry.path) !== key),
+      ].slice(0, MAX_RECENT_FOLDERS);
+      void persistSettings({ ...cur, recentFolders: nextRecent }, false);
+    },
+    [persistSettings]
+  );
+
+  const onListingLoaded = useCallback(
+    (listing: DirectoryListing, isNavigation: boolean) => {
+      if (isNavigation) {
+        syncRecentFolders(listing);
+      }
+    },
+    [syncRecentFolders]
   );
 
   const directory = useDirectory({
     foldersOnly: settings.foldersOnly,
     showHidden: settings.showHidden,
+    sortBy: settings.sortBy,
+    sortDirection: settings.sortDirection,
+    onListingLoaded,
   });
 
-  const handleUpdateSettings = useCallback(
-    async (next: AppSettings) => {
-      setSettings(next);
-      try {
-        const saved = await window.bubbleApi.saveSettings(next);
-        setSettings(saved);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Could not save settings.');
+  // Keep active tab title aligned whenever directory listing updates
+  const syncActiveTabMetaRef = useRef(explorerTabs.syncActiveTabMeta);
+  syncActiveTabMetaRef.current = explorerTabs.syncActiveTabMeta;
+
+  useEffect(() => {
+    if (!directory.loading) {
+      syncActiveTabMetaRef.current(directory.listing.path, directory.listing.displayName);
+    }
+  }, [directory.loading, directory.listing.path, directory.listing.displayName]);
+
+  const activeIde = useMemo(
+    () => ides.find((i) => i.id === settings.selectedIdeId) ?? ides[0],
+    [ides, settings.selectedIdeId]
+  );
+
+  const cutPaths = useMemo<ReadonlySet<string>>(() => {
+    if (!clipboard || clipboard.mode !== 'cut') return new Set();
+    return new Set(clipboard.paths);
+  }, [clipboard]);
+
+  const selectedItems = useMemo<FsItem[]>(() => {
+    if (directory.selectedPaths.size === 0) return [];
+    return directory.displayItems.filter((item) => directory.selectedPaths.has(item.path));
+  }, [directory.displayItems, directory.selectedPaths]);
+
+  const selectedBytes = useMemo(
+    () => sumSelectedBytes(directory.displayItems, directory.selectedPaths),
+    [directory.displayItems, directory.selectedPaths]
+  );
+
+  const getEffectiveTargets = useCallback(
+    (override?: FsItem | null): FsItem[] => {
+      if (override) {
+        if (directory.selectedPaths.has(override.path) && selectedItems.length > 0) {
+          return selectedItems;
+        }
+        return [override];
+      }
+      if (selectedItems.length > 0) return selectedItems;
+      return directory.selectedItem ? [directory.selectedItem] : [];
+    },
+    [directory.selectedItem, directory.selectedPaths, selectedItems]
+  );
+
+  const isCurrentPinned = useMemo(() => {
+    if (directory.currentPath === THIS_PC_PATH) return false;
+    const key = normalizePathKey(directory.currentPath);
+    return settings.pinnedFolders.some((f) => normalizePathKey(f.path) === key);
+  }, [directory.currentPath, settings.pinnedFolders]);
+
+  // Debounced Preview Pane loader
+  useEffect(() => {
+    if (!settings.showPreviewPane) {
+      setPreviewData(null);
+      setPreviewLoading(false);
+      return;
+    }
+    const target = directory.selectedItem;
+    if (!target) {
+      setPreviewData(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    const reqId = ++previewReqRef.current;
+    setPreviewLoading(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const data = await bubbleApi.readFilePreview(target.path);
+          if (reqId !== previewReqRef.current) return;
+          setPreviewData(data);
+        } catch (err) {
+          if (reqId !== previewReqRef.current) return;
+          setPreviewData({
+            ok: false,
+            kind: 'error',
+            error: err instanceof Error ? err.message : 'Preview unavailable.',
+          });
+        } finally {
+          if (reqId === previewReqRef.current) {
+            setPreviewLoading(false);
+          }
+        }
+      })();
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [settings.showPreviewPane, directory.selectedItem?.path]);
+
+  // Thumbnail loader with bounded cache for GridView
+  const loadThumbnail = useCallback(async (filePath: string): Promise<string | null> => {
+    const cache = thumbCacheRef.current;
+    if (cache.has(filePath)) {
+      return cache.get(filePath) ?? null;
+    }
+    try {
+      const data = await bubbleApi.readFilePreview(filePath);
+      const url = data.ok && data.kind === 'image' && data.dataUrl ? data.dataUrl : null;
+      if (cache.size >= MAX_THUMB_CACHE) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+      }
+      cache.set(filePath, url);
+      return url;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const invalidateThumbsForPaths = useCallback((paths: string[]) => {
+    const keys = new Set(paths.map(normalizePathKey));
+    for (const cachedKey of Array.from(thumbCacheRef.current.keys())) {
+      if (keys.has(normalizePathKey(cachedKey))) {
+        thumbCacheRef.current.delete(cachedKey);
+      }
+    }
+  }, []);
+
+  // Navigation wrappers syncing active tab history
+  const navigateAndRecord = useCallback(
+    (
+      targetPath: string,
+      direction: 'in' | 'out' | 'none' = 'in',
+      explicitFocusPath?: string | null
+    ) => {
+      setIsEditingAddress(false);
+      setAddressError(null);
+      explorerTabs.recordNavigation(targetPath);
+      void directory.navigateTo(targetPath, direction, explicitFocusPath);
+    },
+    [directory, explorerTabs]
+  );
+
+  const handleGoUp = useCallback(() => {
+    if (!directory.listing.parentPath) return;
+    setIsEditingAddress(false);
+    setAddressError(null);
+    explorerTabs.recordNavigation(directory.listing.parentPath);
+    void directory.goBack();
+  }, [directory, explorerTabs]);
+
+  const handleGoRoot = useCallback(() => {
+    if (directory.currentPath === THIS_PC_PATH) return;
+    setIsEditingAddress(false);
+    setAddressError(null);
+    explorerTabs.recordNavigation(THIS_PC_PATH, 'This PC');
+    void directory.goRoot();
+  }, [directory, explorerTabs]);
+
+  const handleHistoryBack = useCallback(() => {
+    const targetPath = explorerTabs.stepHistory(-1);
+    if (!targetPath) return;
+    setIsEditingAddress(false);
+    setAddressError(null);
+    void directory.loadPath(targetPath, {
+      direction: 'out',
+      clearFilter: true,
+      clearSelection: true,
+    });
+  }, [directory, explorerTabs]);
+
+  const handleHistoryForward = useCallback(() => {
+    const targetPath = explorerTabs.stepHistory(1);
+    if (!targetPath) return;
+    setIsEditingAddress(false);
+    setAddressError(null);
+    void directory.loadPath(targetPath, {
+      direction: 'in',
+      clearFilter: true,
+      clearSelection: true,
+    });
+  }, [directory, explorerTabs]);
+
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      const target = explorerTabs.tabs.find((t) => t.id === tabId);
+      if (!target || target.id === explorerTabs.activeTabId) return;
+      setIsEditingAddress(false);
+      setAddressError(null);
+      explorerTabs.selectTab(tabId);
+      void directory.loadPath(target.path, {
+        direction: 'none',
+        clearFilter: true,
+        clearSelection: true,
+      });
+    },
+    [directory, explorerTabs]
+  );
+
+  const handleOpenNewTab = useCallback(
+    (initialPath: string = THIS_PC_PATH, title?: string) => {
+      setIsEditingAddress(false);
+      setAddressError(null);
+      explorerTabs.openNewTab(initialPath, title);
+      void directory.loadPath(initialPath, {
+        direction: 'in',
+        clearFilter: true,
+        clearSelection: true,
+      });
+    },
+    [directory, explorerTabs]
+  );
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      if (explorerTabs.tabs.length <= 1) return;
+      const idx = explorerTabs.tabs.findIndex((t) => t.id === tabId);
+      const remaining = explorerTabs.tabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        tabId === explorerTabs.activeTabId
+          ? remaining[Math.min(idx, remaining.length - 1)]
+          : null;
+      explorerTabs.closeTab(tabId);
+      if (nextActive) {
+        setIsEditingAddress(false);
+        setAddressError(null);
+        void directory.loadPath(nextActive.path, {
+          direction: 'none',
+          clearFilter: true,
+          clearSelection: true,
+        });
       }
     },
-    [showToast]
+    [directory, explorerTabs]
   );
+
+  const handleCycleTab = useCallback(
+    (delta: 1 | -1) => {
+      const target = explorerTabs.cycleTab(delta);
+      if (!target) return;
+      setIsEditingAddress(false);
+      setAddressError(null);
+      void directory.loadPath(target.path, {
+        direction: 'none',
+        clearFilter: true,
+        clearSelection: true,
+      });
+    },
+    [directory, explorerTabs]
+  );
+
+  const handleRefresh = useCallback(() => {
+    thumbCacheRef.current.clear();
+    void directory.refresh();
+  }, [directory]);
 
   const handleResetAllSettings = useCallback(async () => {
     try {
-      const reset = await window.bubbleApi.resetSettings();
+      const reset = await bubbleApi.resetSettings();
       setSettings(reset);
+      settingsRef.current = reset;
       showToast('info', 'Settings reset to defaults.');
       void scanIdes();
     } catch (err) {
@@ -127,27 +584,63 @@ export const App: React.FC = () => {
     }
   }, [showToast, scanIdes]);
 
+  const handleCopyText = useCallback(
+    async (text: string, label = 'Copied to clipboard') => {
+      try {
+        const res = await bubbleApi.writeClipboardText(text);
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(text).catch(() => {});
+        }
+        if (res.ok) {
+          showToast('success', label);
+        } else {
+          showToast('error', res.error ?? 'Could not copy to clipboard.');
+        }
+      } catch {
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast('success', label);
+            return;
+          } catch {
+            // Fall through to error toast
+          }
+        }
+        showToast('error', 'Could not copy to clipboard.');
+      }
+    },
+    [showToast]
+  );
+
   const handleOpenItem = useCallback(
     async (item: FsItem | null) => {
       if (!item) return;
       if (item.kind === 'folder' || item.kind === 'drive') {
-        directory.navigateTo(item.path, 'in');
+        navigateAndRecord(item.path, 'in');
         return;
       }
-      const res = await window.bubbleApi.openFile(item.path);
+      const res = await bubbleApi.openFile(item.path);
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not open file.');
       }
     },
-    [directory, showToast]
+    [navigateAndRecord, showToast]
   );
 
   const handleOpenInIde = useCallback(
-    async (forceCurrent = false) => {
+    async (forceCurrent = false, explicitTarget?: FsItem | null) => {
       let targetPath = '';
       let targetLabel = '';
 
-      if (forceCurrent || settings.shiftEnterTarget === 'current') {
+      if (explicitTarget) {
+        if (explicitTarget.kind === 'folder' || explicitTarget.kind === 'drive') {
+          targetPath = explicitTarget.path;
+          targetLabel = explicitTarget.name;
+        } else if (directory.currentPath !== THIS_PC_PATH) {
+          targetPath = directory.currentPath;
+          targetLabel = directory.listing.displayName;
+        }
+      } else if (forceCurrent || settings.shiftEnterTarget === 'current') {
         if (directory.currentPath === THIS_PC_PATH) {
           showToast('info', 'Navigate into a drive or folder first.');
           return;
@@ -162,42 +655,1082 @@ export const App: React.FC = () => {
         } else if (directory.currentPath !== THIS_PC_PATH) {
           targetPath = directory.currentPath;
           targetLabel = directory.listing.displayName;
-        } else {
-          showToast('info', 'Select a drive or folder to open in your IDE.');
-          return;
         }
       }
 
+      if (!targetPath) {
+        showToast('info', 'Select a drive or folder to open in your IDE.');
+        return;
+      }
+
       const ideName = activeIde?.name ?? 'IDE';
-      const result = await window.bubbleApi.openInIde(settings.selectedIdeId, targetPath);
+      const result = await bubbleApi.openInIde(settings.selectedIdeId, targetPath);
       if (result.ok) {
         showToast('success', `Opening "${targetLabel}" in ${ideName}`);
         if (settings.minimizeOnIdeOpen) {
           window.setTimeout(() => {
-            void window.bubbleApi.minimizeWindow();
+            void bubbleApi.minimizeWindow();
           }, 220);
         }
       } else {
         showToast('error', result.error ?? `Failed to launch ${ideName}.`);
       }
     },
-    [activeIde, directory.currentPath, directory.listing.displayName, directory.selectedItem, settings, showToast]
+    [
+      activeIde,
+      directory.currentPath,
+      directory.listing.displayName,
+      directory.selectedItem,
+      settings.minimizeOnIdeOpen,
+      settings.selectedIdeId,
+      settings.shiftEnterTarget,
+      showToast,
+    ]
   );
 
-  const handleRevealInExplorer = useCallback(async () => {
-    const target =
-      directory.selectedItem?.path ??
-      (directory.currentPath !== THIS_PC_PATH ? directory.currentPath : null);
-    if (!target) {
-      showToast('info', 'Select a drive or folder to reveal.');
+  const handleOpenTerminal = useCallback(
+    async (explicitPath?: string) => {
+      let targetPath = explicitPath;
+      if (!targetPath) {
+        const focused = directory.selectedItem;
+        if (focused && (focused.kind === 'folder' || focused.kind === 'drive')) {
+          targetPath = focused.path;
+        } else if (directory.currentPath !== THIS_PC_PATH) {
+          targetPath = directory.currentPath;
+        }
+      }
+      if (!targetPath || targetPath === THIS_PC_PATH) {
+        showToast('info', 'Navigate into a folder or select one to open a terminal.');
+        return;
+      }
+      const res = await bubbleApi.openTerminal(targetPath);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not open terminal.');
+      }
+    },
+    [directory.currentPath, directory.selectedItem, showToast]
+  );
+
+  const handleRevealInExplorer = useCallback(
+    async (explicitPath?: string) => {
+      const target =
+        explicitPath ??
+        directory.selectedItem?.path ??
+        (directory.currentPath !== THIS_PC_PATH ? directory.currentPath : null);
+      if (!target || target === THIS_PC_PATH) {
+        showToast('info', 'Select a drive or folder to reveal.');
+        return;
+      }
+      const res = await bubbleApi.revealInExplorer(target);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not reveal item in File Explorer.');
+      }
+    },
+    [directory.currentPath, directory.selectedItem, showToast]
+  );
+
+  const handleOpenWithDialog = useCallback(
+    async (item: FsItem) => {
+      const res = await bubbleApi.openWithDialog(item.path);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not open file chooser.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleOpenRecycleBin = useCallback(async () => {
+    const res = await bubbleApi.openRecycleBin();
+    if (!res.ok) {
+      showToast('error', res.error ?? 'Could not open Recycle Bin / Trash.');
+    }
+  }, [showToast]);
+
+  const handleTogglePinFolder = useCallback(
+    (folderPath: string, label?: string) => {
+      if (folderPath === THIS_PC_PATH) return;
+      const key = normalizePathKey(folderPath);
+      const exists = settings.pinnedFolders.some((f) => normalizePathKey(f.path) === key);
+      const nextPinned = exists
+        ? settings.pinnedFolders.filter((f) => normalizePathKey(f.path) !== key)
+        : [
+            ...settings.pinnedFolders,
+            { label: label ?? (folderPath.split(/[\\/]/).filter(Boolean).pop() || folderPath), path: folderPath },
+          ];
+      void handleUpdateSettings({ ...settings, pinnedFolders: nextPinned });
+      showToast('info', exists ? 'Removed from pinned folders.' : 'Pinned to Quick Access.');
+    },
+    [handleUpdateSettings, settings, showToast]
+  );
+
+  const handleAddressSubmit = useCallback(
+    async (rawPath: string) => {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        setIsEditingAddress(false);
+        setAddressError(null);
+        return;
+      }
+      const res = await bubbleApi.resolvePathInput(trimmed);
+      if (!res.ok || !res.path) {
+        setAddressError(res.error ?? 'Path does not exist.');
+        return;
+      }
+      setIsEditingAddress(false);
+      setAddressError(null);
+      const isRootOrAncestor =
+        res.path === THIS_PC_PATH ||
+        directory.currentPath.toLowerCase().startsWith(res.path.toLowerCase());
+      navigateAndRecord(res.path, isRootOrAncestor ? 'out' : 'in');
+    },
+    [directory.currentPath, navigateAndRecord]
+  );
+
+  // Transfer helper (copy/move) with conflict modal fallback
+  const executeTransfer = useCallback(
+    async (
+      operation: 'copy' | 'move',
+      sourcePaths: string[],
+      destDir: string,
+      policy: ConflictPolicy,
+      clearClipboardOnDone: boolean
+    ) => {
+      if (sourcePaths.length === 0 || !destDir || destDir === THIS_PC_PATH) return;
+      try {
+        const res =
+          operation === 'copy'
+            ? await bubbleApi.copyItems(sourcePaths, destDir, policy)
+            : await bubbleApi.moveItems(sourcePaths, destDir, policy);
+
+        if (res.conflicts && res.conflicts.length > 0) {
+          setConflictState({
+            conflicts: res.conflicts,
+            operation,
+            sourcePaths,
+            destDir,
+            clearClipboardOnDone,
+          });
+          return;
+        }
+
+        if (!res.ok) {
+          showToast('error', res.error ?? `Failed to ${operation} items.`);
+          return;
+        }
+
+        const count = res.createdPaths.length;
+        if (count > 0) {
+          const verb = operation === 'copy' ? 'Copy' : 'Move';
+          pushUndo(`${verb} ${pluralize(count, 'item')}`, res.undoRecord);
+          showToast(
+            'success',
+            `${operation === 'copy' ? 'Copied' : 'Moved'} ${pluralize(count, 'item')}`
+          );
+        } else {
+          showToast('info', 'No items changed.');
+        }
+
+        if (clearClipboardOnDone) {
+          setClipboard(null);
+        }
+        invalidateThumbsForPaths(sourcePaths);
+        const focusHint =
+          normalizePathKey(destDir) === normalizePathKey(directory.currentPath)
+            ? (res.createdPaths[0] ?? undefined)
+            : undefined;
+        void directory.refresh(focusHint);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : `Failed to ${operation} items.`);
+      }
+    },
+    [directory, invalidateThumbsForPaths, pushUndo, showToast]
+  );
+
+  const handleCopyToClipboard = useCallback(
+    (targetsOverride?: FsItem[]) => {
+      const targets = targetsOverride ?? getEffectiveTargets();
+      const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
+      if (paths.length === 0) {
+        showToast('info', 'Select a file or folder to copy.');
+        return;
+      }
+      setClipboard({ mode: 'copy', paths });
+      showToast('info', `Copied ${pluralize(paths.length, 'item')} to clipboard`);
+    },
+    [getEffectiveTargets, showToast]
+  );
+
+  const handleCutToClipboard = useCallback(
+    (targetsOverride?: FsItem[]) => {
+      const targets = targetsOverride ?? getEffectiveTargets();
+      const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
+      if (paths.length === 0) {
+        showToast('info', 'Select a file or folder to cut.');
+        return;
+      }
+      setClipboard({ mode: 'cut', paths });
+      showToast('info', `Cut ${pluralize(paths.length, 'item')} — paste to move`);
+    },
+    [getEffectiveTargets, showToast]
+  );
+
+  const handlePaste = useCallback(
+    (destOverride?: string) => {
+      const destDir = destOverride ?? directory.currentPath;
+      if (!clipboard || clipboard.paths.length === 0) {
+        showToast('info', 'Clipboard is empty.');
+        return;
+      }
+      if (destDir === THIS_PC_PATH) {
+        showToast('info', 'Navigate into a drive or folder to paste.');
+        return;
+      }
+      void executeTransfer(
+        clipboard.mode === 'cut' ? 'move' : 'copy',
+        clipboard.paths,
+        destDir,
+        'ask',
+        clipboard.mode === 'cut'
+      );
+    },
+    [clipboard, directory.currentPath, executeTransfer, showToast]
+  );
+
+  const handleDuplicate = useCallback(
+    async (targetsOverride?: FsItem[]) => {
+      const targets = targetsOverride ?? getEffectiveTargets();
+      const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
+      if (paths.length === 0) {
+        showToast('info', 'Select a file or folder to duplicate.');
+        return;
+      }
+      const res = await bubbleApi.duplicateItems(paths);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not duplicate items.');
+        return;
+      }
+      pushUndo(`Duplicate ${pluralize(res.createdPaths.length, 'item')}`, res.undoRecord);
+      showToast('success', `Duplicated ${pluralize(res.createdPaths.length, 'item')}`);
+      void directory.refresh(res.createdPaths[0] ?? undefined);
+    },
+    [directory, getEffectiveTargets, pushUndo, showToast]
+  );
+
+  const handleTrash = useCallback(
+    async (targetsOverride?: FsItem[]) => {
+      const targets = targetsOverride ?? getEffectiveTargets();
+      const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
+      if (paths.length === 0) {
+        showToast('info', 'Select a file or folder to move to Trash.');
+        return;
+      }
+      const res = await bubbleApi.trashItems(paths);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not move items to Trash.');
+        return;
+      }
+      invalidateThumbsForPaths(paths);
+      directory.clearSelection();
+      showToast('success', `Moved ${pluralize(paths.length, 'item')} to Trash`);
+      void directory.refresh(null);
+    },
+    [directory, getEffectiveTargets, invalidateThumbsForPaths, showToast]
+  );
+
+  const handleConfirmPermanentDelete = useCallback(async () => {
+    if (!deleteConfirmItems || deleteConfirmItems.length === 0) return;
+    const paths = deleteConfirmItems.map((item) => item.path);
+    setDeleteConfirmItems(null);
+    const res = await bubbleApi.deleteItemsPermanent(paths);
+    if (!res.ok) {
+      showToast('error', res.error ?? 'Could not delete items.');
       return;
     }
-    const res = await window.bubbleApi.revealInExplorer(target);
-    if (!res.ok) {
-      showToast('error', res.error ?? 'Could not reveal item in File Explorer.');
-    }
-  }, [directory.currentPath, directory.selectedItem, showToast]);
+    invalidateThumbsForPaths(paths);
+    directory.clearSelection();
+    showToast('success', `Permanently deleted ${pluralize(paths.length, 'item')}`);
+    void directory.refresh(null);
+  }, [deleteConfirmItems, directory, invalidateThumbsForPaths, showToast]);
 
+  const handleCreateSubmit = useCallback(
+    async (name: string, templateContent?: string) => {
+      if (!createDialog || directory.currentPath === THIS_PC_PATH) return;
+      const mode = createDialog.mode;
+      const res =
+        mode === 'folder'
+          ? await bubbleApi.createFolder(directory.currentPath, name)
+          : await bubbleApi.createFile(directory.currentPath, name, templateContent);
+      if (!res.ok) {
+        showToast('error', res.error ?? `Could not create ${mode}.`);
+        return;
+      }
+      setCreateDialog(null);
+      pushUndo(`Create ${name}`, res.undoRecord);
+      showToast('success', `Created ${mode} "${name}"`);
+      void directory.refresh(res.createdPaths[0] ?? undefined);
+    },
+    [createDialog, directory, pushUndo, showToast]
+  );
+
+  const handleRenameSubmit = useCallback(
+    async (newName: string) => {
+      if (!renameTarget) return;
+      const oldPath = renameTarget.path;
+      const res = await bubbleApi.renameItem(oldPath, newName);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not rename item.');
+        return;
+      }
+      setRenameTarget(null);
+      invalidateThumbsForPaths([oldPath]);
+      pushUndo(`Rename ${renameTarget.name}`, res.undoRecord);
+      showToast('success', `Renamed to "${newName}"`);
+      void directory.refresh(res.createdPaths[0] ?? undefined);
+    },
+    [directory, invalidateThumbsForPaths, pushUndo, renameTarget, showToast]
+  );
+
+  const handleCompressZip = useCallback(
+    async (targetsOverride?: FsItem[]) => {
+      const targets = targetsOverride ?? getEffectiveTargets();
+      const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
+      if (paths.length === 0) {
+        showToast('info', 'Select files or folders to compress.');
+        return;
+      }
+      showToast('info', 'Compressing to ZIP…');
+      const res = await bubbleApi.compressToZip(paths);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not create ZIP archive.');
+        return;
+      }
+      pushUndo('Compress to ZIP', res.undoRecord);
+      showToast('success', 'Created ZIP archive.');
+      void directory.refresh(res.createdPaths[0] ?? undefined);
+    },
+    [directory, getEffectiveTargets, pushUndo, showToast]
+  );
+
+  const handleExtractZip = useCallback(
+    async (item: FsItem) => {
+      showToast('info', `Extracting "${item.name}"…`);
+      const res = await bubbleApi.extractZip(item.path);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not extract ZIP archive.');
+        return;
+      }
+      pushUndo(`Extract ${item.name}`, res.undoRecord);
+      showToast('success', `Extracted "${item.name}"`);
+      void directory.refresh(res.createdPaths[0] ?? undefined);
+    },
+    [directory, pushUndo, showToast]
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (undoStack.length === 0) {
+      showToast('info', 'Nothing to undo.');
+      return;
+    }
+    const [top, ...rest] = undoStack;
+    const res = await bubbleApi.undoOperation(top.record);
+    if (!res.ok) {
+      showToast('error', res.error ?? 'Undo failed.');
+      return;
+    }
+    setUndoStack(rest);
+    showToast('success', `Undid: ${top.label}`);
+    void directory.refresh();
+  }, [directory, showToast, undoStack]);
+
+  const handleOpenProperties = useCallback(
+    async (targetItem?: FsItem | null) => {
+      const item: FsItem | null =
+        targetItem ??
+        directory.selectedItem ??
+        (directory.currentPath !== THIS_PC_PATH
+          ? {
+              name: directory.listing.displayName,
+              path: directory.currentPath,
+              kind: 'folder',
+            }
+          : null);
+      if (!item || item.path === THIS_PC_PATH) {
+        showToast('info', 'Select an item to view properties.');
+        return;
+      }
+
+      const reqId = ++propsReqRef.current;
+      setPropertiesState({
+        item,
+        properties: null,
+        loading: true,
+        checksum: null,
+        checksumLoading: false,
+      });
+
+      const res = await bubbleApi.getItemProperties(item.path);
+      if (reqId !== propsReqRef.current) return;
+      if (!res.ok || !res.properties) {
+        setPropertiesState((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                error: res.error ?? 'Could not load properties.',
+              }
+            : null
+        );
+        return;
+      }
+      setPropertiesState((prev) =>
+        prev ? { ...prev, loading: false, properties: res.properties ?? null } : null
+      );
+    },
+    [directory.currentPath, directory.listing.displayName, directory.selectedItem, showToast]
+  );
+
+  const handleComputeChecksum = useCallback(async () => {
+    if (!propertiesState) return;
+    const filePath = propertiesState.item.path;
+    const reqId = propsReqRef.current;
+    setPropertiesState((prev) => (prev ? { ...prev, checksumLoading: true } : null));
+    const res = await bubbleApi.computeChecksum(filePath);
+    if (reqId !== propsReqRef.current) return;
+    if (!res.ok || !res.sha256) {
+      setPropertiesState((prev) =>
+        prev
+          ? {
+              ...prev,
+              checksumLoading: false,
+              error: res.error ?? 'Checksum calculation failed.',
+            }
+          : null
+      );
+      return;
+    }
+    setPropertiesState((prev) =>
+      prev ? { ...prev, checksumLoading: false, checksum: res.sha256 ?? null } : null
+    );
+  }, [propertiesState]);
+
+  const handleToggleReadOnly = useCallback(
+    async (next: boolean) => {
+      if (!propertiesState) return;
+      const res = await bubbleApi.setReadOnly(propertiesState.item.path, next);
+      if (!res.ok) {
+        showToast('error', res.error ?? 'Could not update read-only attribute.');
+        return;
+      }
+      setPropertiesState((prev) =>
+        prev && prev.properties
+          ? { ...prev, properties: { ...prev.properties, isReadOnly: next } }
+          : prev
+      );
+      showToast('success', next ? 'Marked read-only.' : 'Removed read-only attribute.');
+      void directory.refresh();
+    },
+    [directory, propertiesState, showToast]
+  );
+
+  const handleRunSearch = useCallback(
+    async (query: string) => {
+      const trimmed = query.trim();
+      if (!trimmed) {
+        setSearchResults([]);
+        setSearchTruncated(false);
+        setSearchError(undefined);
+        setSearchLoading(false);
+        return;
+      }
+      const reqId = ++searchReqRef.current;
+      setSearchLoading(true);
+      setSearchError(undefined);
+      try {
+        const res = await bubbleApi.searchDirectory({
+          rootPath: directory.currentPath,
+          query: trimmed,
+          showHidden: settings.showHidden,
+          foldersOnly: settings.foldersOnly,
+        });
+        if (reqId !== searchReqRef.current) return;
+        if (!res.ok) {
+          setSearchError(res.error ?? 'Search failed.');
+          setSearchResults([]);
+          setSearchTruncated(false);
+        } else {
+          setSearchResults(res.matches);
+          setSearchTruncated(res.truncated);
+        }
+      } catch (err) {
+        if (reqId !== searchReqRef.current) return;
+        setSearchError(err instanceof Error ? err.message : 'Search failed.');
+      } finally {
+        if (reqId === searchReqRef.current) {
+          setSearchLoading(false);
+        }
+      }
+    },
+    [directory.currentPath, settings.foldersOnly, settings.showHidden]
+  );
+
+  const handleOpenSearchLocation = useCallback(
+    (item: FsItem) => {
+      setSearchOpen(false);
+      const parentDir = getParentDirectoryPath(item.path);
+      navigateAndRecord(parentDir, 'in', item.path);
+    },
+    [navigateAndRecord]
+  );
+
+  const handleChangeSort = useCallback(
+    (field: SortField, direction?: 'asc' | 'desc') => {
+      const nextDirection =
+        direction ??
+        (settings.sortBy === field
+          ? settings.sortDirection === 'asc'
+            ? 'desc'
+            : 'asc'
+          : field === 'modified' || field === 'size'
+            ? 'desc'
+            : 'asc');
+      void handleUpdateSettings({
+        ...settings,
+        sortBy: field,
+        sortDirection: nextDirection,
+      });
+    },
+    [handleUpdateSettings, settings]
+  );
+
+  const handleDropOnFolder = useCallback(
+    (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => {
+      void executeTransfer(mode, sourcePaths, destFolderPath, 'ask', false);
+    },
+    [executeTransfer]
+  );
+
+  const handleDropOnTab = useCallback(
+    (tabId: string, sourcePaths: string[], mode: 'move' | 'copy') => {
+      const tab = explorerTabs.tabs.find((t) => t.id === tabId);
+      if (!tab || tab.path === THIS_PC_PATH) {
+        showToast('info', 'Cannot drop files onto "This PC".');
+        return;
+      }
+      void executeTransfer(mode, sourcePaths, tab.path, 'ask', false);
+    },
+    [executeTransfer, explorerTabs.tabs, showToast]
+  );
+
+  const handleDropExternalFiles = useCallback(
+    (files: FileList, destFolderPath: string) => {
+      if (destFolderPath === THIS_PC_PATH) {
+        showToast('info', 'Navigate into a drive or folder to drop files.');
+        return;
+      }
+      const paths: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i] as File & { path?: string };
+        if (typeof f.path === 'string' && f.path.trim()) {
+          paths.push(f.path);
+        }
+      }
+      if (paths.length === 0) {
+        showToast('info', 'OS file drops require running BubbleExplorer in Electron.');
+        return;
+      }
+      void executeTransfer('copy', paths, destFolderPath, 'ask', false);
+    },
+    [executeTransfer, showToast]
+  );
+
+  // Context menu builders
+  const openItemContextMenu = useCallback(
+    (item: FsItem, index: number, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (index >= 0 && !directory.selectedPaths.has(item.path)) {
+        directory.setSelectedPaths(new Set([item.path]));
+        directory.selectIndex(index);
+      }
+      const targets =
+        directory.selectedPaths.has(item.path) && selectedItems.length > 0
+          ? selectedItems
+          : [item];
+      const isDrive = item.kind === 'drive';
+      const isFolder = item.kind === 'folder' || isDrive;
+      const isZip = item.kind === 'file' && getNormalizedExt(item.extension) === 'zip';
+      const single = targets.length === 1;
+      const kb = settings.keybinds;
+
+      const entries: ContextMenuEntry[] = [
+        {
+          type: 'item',
+          id: 'open',
+          label: isFolder ? 'Open' : 'Open File',
+          icon: <FolderOpen size={14} />,
+          shortcut: firstKey(isFolder ? kb.openFolder : kb.openFile),
+          onSelect: () => void handleOpenItem(item),
+        },
+        ...(isFolder
+          ? [
+              {
+                type: 'item' as const,
+                id: 'open-new-tab',
+                label: 'Open in New Tab',
+                icon: <Plus size={14} />,
+                onSelect: () => handleOpenNewTab(item.path, item.name),
+              },
+              {
+                type: 'item' as const,
+                id: 'open-ide',
+                label: `Open in ${activeIde?.name ?? 'IDE'}`,
+                icon: <Code2 size={14} />,
+                shortcut: firstKey(kb.openInIde),
+                onSelect: () => void handleOpenInIde(false, item),
+              },
+              {
+                type: 'item' as const,
+                id: 'open-terminal',
+                label: 'Open Terminal Here',
+                icon: <Terminal size={14} />,
+                shortcut: firstKey(kb.openTerminal),
+                onSelect: () => void handleOpenTerminal(item.path),
+              },
+            ]
+          : [
+              {
+                type: 'item' as const,
+                id: 'open-with',
+                label: 'Open With…',
+                icon: <ExternalLink size={14} />,
+                onSelect: () => void handleOpenWithDialog(item),
+              },
+            ]),
+        {
+          type: 'item',
+          id: 'reveal',
+          label: 'Reveal in File Explorer',
+          icon: <ExternalLink size={14} />,
+          shortcut: firstKey(kb.openInExplorer),
+          onSelect: () => void handleRevealInExplorer(item.path),
+        },
+        { type: 'separator', id: 'sep-archive' },
+        ...(isZip && single
+          ? [
+              {
+                type: 'item' as const,
+                id: 'extract-zip',
+                label: 'Extract All Here',
+                icon: <FileArchive size={14} />,
+                onSelect: () => void handleExtractZip(item),
+              },
+            ]
+          : []),
+        {
+          type: 'item',
+          id: 'compress-zip',
+          label: 'Compress to ZIP',
+          icon: <Archive size={14} />,
+          shortcut: firstKey(kb.compressZip),
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot archive an entire drive root' : undefined,
+          onSelect: () => void handleCompressZip(targets),
+        },
+        { type: 'separator', id: 'sep-edit' },
+        {
+          type: 'item',
+          id: 'cut',
+          label: 'Cut',
+          icon: <Scissors size={14} />,
+          shortcut: firstKey(kb.cutItems),
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot cut a drive root' : undefined,
+          onSelect: () => handleCutToClipboard(targets),
+        },
+        {
+          type: 'item',
+          id: 'copy',
+          label: 'Copy',
+          icon: <Copy size={14} />,
+          shortcut: firstKey(kb.copyItems),
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot copy a drive root' : undefined,
+          onSelect: () => handleCopyToClipboard(targets),
+        },
+        {
+          type: 'item',
+          id: 'duplicate',
+          label: 'Duplicate',
+          icon: <CopyPlus size={14} />,
+          shortcut: firstKey(kb.duplicateItems),
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot duplicate a drive root' : undefined,
+          onSelect: () => void handleDuplicate(targets),
+        },
+        {
+          type: 'item',
+          id: 'copy-path',
+          label: single ? 'Copy Path' : `Copy ${targets.length} Paths`,
+          icon: <Clipboard size={14} />,
+          shortcut: firstKey(kb.copyPath),
+          onSelect: () =>
+            void handleCopyText(targets.map((t) => t.path).join('\n'), 'Copied path'),
+        },
+        { type: 'separator', id: 'sep-mutate' },
+        {
+          type: 'item',
+          id: 'rename',
+          label: 'Rename',
+          icon: <Pencil size={14} />,
+          shortcut: firstKey(kb.renameItem),
+          disabled: isDrive || !single,
+          disabledReason: isDrive
+            ? 'Cannot rename a drive root'
+            : !single
+              ? 'Select a single item to rename'
+              : undefined,
+          onSelect: () => setRenameTarget(item),
+        },
+        {
+          type: 'item',
+          id: 'trash',
+          label: 'Move to Trash',
+          icon: <Trash2 size={14} />,
+          shortcut: firstKey(kb.trashItems),
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot trash a drive root' : undefined,
+          onSelect: () => void handleTrash(targets),
+        },
+        {
+          type: 'item',
+          id: 'delete-perm',
+          label: 'Delete Permanently',
+          icon: <Trash2 size={14} />,
+          shortcut: firstKey(kb.deletePermanent),
+          danger: true,
+          disabled: isDrive,
+          disabledReason: isDrive ? 'Cannot delete a drive root' : undefined,
+          onSelect: () => setDeleteConfirmItems(targets),
+        },
+        { type: 'separator', id: 'sep-props' },
+        {
+          type: 'item',
+          id: 'properties',
+          label: 'Properties',
+          icon: <Info size={14} />,
+          shortcut: firstKey(kb.showProperties),
+          onSelect: () => void handleOpenProperties(item),
+        },
+      ];
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        ariaLabel: `Actions for ${item.name}`,
+        entries,
+      });
+    },
+    [
+      activeIde,
+      directory,
+      handleCompressZip,
+      handleCopyText,
+      handleCopyToClipboard,
+      handleCutToClipboard,
+      handleDuplicate,
+      handleExtractZip,
+      handleOpenInIde,
+      handleOpenItem,
+      handleOpenNewTab,
+      handleOpenProperties,
+      handleOpenTerminal,
+      handleOpenWithDialog,
+      handleRevealInExplorer,
+      handleTrash,
+      selectedItems,
+      settings.keybinds,
+    ]
+  );
+
+  const openBackgroundContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const isRoot = directory.currentPath === THIS_PC_PATH;
+      const kb = settings.keybinds;
+      const hasClipboard = Boolean(clipboard && clipboard.paths.length > 0);
+
+      const entries: ContextMenuEntry[] = [
+        {
+          type: 'item',
+          id: 'new-folder',
+          label: 'New Folder',
+          icon: <FolderPlus size={14} />,
+          shortcut: firstKey(kb.newFolder),
+          disabled: isRoot,
+          disabledReason: isRoot ? 'Open a drive or folder first' : undefined,
+          onSelect: () => setCreateDialog({ mode: 'folder' }),
+        },
+        {
+          type: 'item',
+          id: 'new-file',
+          label: 'New File',
+          icon: <FilePlus size={14} />,
+          shortcut: firstKey(kb.newFile),
+          disabled: isRoot,
+          disabledReason: isRoot ? 'Open a drive or folder first' : undefined,
+          onSelect: () => setCreateDialog({ mode: 'file' }),
+        },
+        {
+          type: 'item',
+          id: 'paste',
+          label: hasClipboard
+            ? `Paste ${pluralize(clipboard!.paths.length, 'item')}`
+            : 'Paste',
+          icon: <ClipboardPaste size={14} />,
+          shortcut: firstKey(kb.pasteItems),
+          disabled: isRoot || !hasClipboard,
+          disabledReason: isRoot
+            ? 'Open a drive or folder to paste'
+            : 'Clipboard is empty',
+          onSelect: () => handlePaste(directory.currentPath),
+        },
+        { type: 'separator', id: 'sep-view' },
+        { type: 'header', id: 'hdr-view', label: 'View Mode' },
+        {
+          type: 'item',
+          id: 'view-orbit',
+          label: 'Orbit',
+          icon: <Orbit size={14} />,
+          shortcut: firstKey(kb.viewOrbit),
+          active: viewMode === 'orbit',
+          onSelect: () => explorerTabs.setActiveTabViewMode('orbit'),
+        },
+        {
+          type: 'item',
+          id: 'view-details',
+          label: 'Details',
+          icon: <List size={14} />,
+          shortcut: firstKey(kb.viewDetails),
+          active: viewMode === 'details',
+          onSelect: () => explorerTabs.setActiveTabViewMode('details'),
+        },
+        {
+          type: 'item',
+          id: 'view-grid',
+          label: 'Grid',
+          icon: <LayoutGrid size={14} />,
+          shortcut: firstKey(kb.viewGrid),
+          active: viewMode === 'grid',
+          onSelect: () => explorerTabs.setActiveTabViewMode('grid'),
+        },
+        {
+          type: 'item',
+          id: 'toggle-hidden',
+          label: settings.showHidden ? 'Hide Hidden Items' : 'Show Hidden Items',
+          icon: settings.showHidden ? <EyeOff size={14} /> : <Eye size={14} />,
+          shortcut: firstKey(kb.toggleHidden),
+          onSelect: () => void handleUpdateSettings({ ...settings, showHidden: !settings.showHidden }),
+        },
+        { type: 'separator', id: 'sep-tools' },
+        {
+          type: 'item',
+          id: 'refresh',
+          label: 'Refresh',
+          icon: <RefreshCw size={14} />,
+          shortcut: firstKey(kb.refreshDir),
+          onSelect: handleRefresh,
+        },
+        {
+          type: 'item',
+          id: 'deep-search',
+          label: 'Deep Search Here',
+          icon: <FolderSearch size={14} />,
+          shortcut: firstKey(kb.deepSearch),
+          onSelect: () => setSearchOpen(true),
+        },
+        {
+          type: 'item',
+          id: 'open-ide-cur',
+          label: `Open Folder in ${activeIde?.name ?? 'IDE'}`,
+          icon: <Code2 size={14} />,
+          shortcut: firstKey(kb.openCurrentInIde),
+          disabled: isRoot,
+          disabledReason: isRoot ? 'Open a drive or folder first' : undefined,
+          onSelect: () => void handleOpenInIde(true),
+        },
+        {
+          type: 'item',
+          id: 'open-term-cur',
+          label: 'Open Terminal Here',
+          icon: <Terminal size={14} />,
+          shortcut: firstKey(kb.openTerminal),
+          disabled: isRoot,
+          disabledReason: isRoot ? 'Open a drive or folder first' : undefined,
+          onSelect: () => void handleOpenTerminal(directory.currentPath),
+        },
+        {
+          type: 'item',
+          id: 'properties-cur',
+          label: 'Folder Properties',
+          icon: <Info size={14} />,
+          disabled: isRoot,
+          disabledReason: isRoot ? 'Select a drive to inspect properties' : undefined,
+          onSelect: () =>
+            void handleOpenProperties({
+              name: directory.listing.displayName,
+              path: directory.currentPath,
+              kind: 'folder',
+            }),
+        },
+      ];
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        ariaLabel: 'Folder actions',
+        entries,
+      });
+    },
+    [
+      activeIde,
+      clipboard,
+      directory.currentPath,
+      directory.listing.displayName,
+      explorerTabs,
+      handleOpenInIde,
+      handleOpenProperties,
+      handleOpenTerminal,
+      handlePaste,
+      handleRefresh,
+      handleUpdateSettings,
+      settings,
+      viewMode,
+    ]
+  );
+
+  const openTabContextMenu = useCallback(
+    (tab: ExplorerTabSummary, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isRoot = tab.path === THIS_PC_PATH;
+      const onlyOne = explorerTabs.tabs.length <= 1;
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        ariaLabel: `Tab actions for ${tab.title}`,
+        entries: [
+          {
+            type: 'item',
+            id: 'tab-new',
+            label: 'New Tab',
+            icon: <Plus size={14} />,
+            shortcut: firstKey(settings.keybinds.newTab),
+            onSelect: () => handleOpenNewTab(THIS_PC_PATH, 'This PC'),
+          },
+          {
+            type: 'item',
+            id: 'tab-dup',
+            label: 'Duplicate Tab',
+            icon: <Copy size={14} />,
+            onSelect: () => handleOpenNewTab(tab.path, tab.title),
+          },
+          {
+            type: 'item',
+            id: 'tab-copy-path',
+            label: 'Copy Path',
+            icon: <Clipboard size={14} />,
+            disabled: isRoot,
+            disabledReason: isRoot ? '"This PC" has no filesystem path' : undefined,
+            onSelect: () => void handleCopyText(tab.path, 'Copied tab path'),
+          },
+          { type: 'separator', id: 'sep-tab' },
+          {
+            type: 'item',
+            id: 'tab-close',
+            label: 'Close Tab',
+            icon: <X size={14} />,
+            shortcut: firstKey(settings.keybinds.closeTab),
+            disabled: onlyOne,
+            disabledReason: onlyOne ? 'At least one tab must remain open' : undefined,
+            onSelect: () => handleCloseTab(tab.id),
+          },
+        ],
+      });
+    },
+    [explorerTabs.tabs.length, handleCloseTab, handleCopyText, handleOpenNewTab, settings.keybinds]
+  );
+
+  const openFolderLinkContextMenu = useCallback(
+    (folder: BreadcrumbItem, source: 'known' | 'pinned' | 'recent' | 'crumb', e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isRoot = folder.path === THIS_PC_PATH;
+      const isPinned = settings.pinnedFolders.some(
+        (f) => normalizePathKey(f.path) === normalizePathKey(folder.path)
+      );
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        ariaLabel: `Actions for ${folder.label}`,
+        entries: [
+          {
+            type: 'item',
+            id: 'qa-open',
+            label: 'Open',
+            icon: <FolderOpen size={14} />,
+            onSelect: () => navigateAndRecord(folder.path, 'in'),
+          },
+          {
+            type: 'item',
+            id: 'qa-new-tab',
+            label: 'Open in New Tab',
+            icon: <Plus size={14} />,
+            onSelect: () => handleOpenNewTab(folder.path, folder.label),
+          },
+          {
+            type: 'item',
+            id: 'qa-pin',
+            label: isPinned ? 'Unpin from Quick Access' : 'Pin to Quick Access',
+            icon: isPinned ? <PinOff size={14} /> : <Pin size={14} />,
+            disabled: isRoot,
+            disabledReason: isRoot ? 'Root location is already in System Locations' : undefined,
+            onSelect: () => handleTogglePinFolder(folder.path, folder.label),
+          },
+          { type: 'separator', id: 'sep-qa' },
+          {
+            type: 'item',
+            id: 'qa-copy',
+            label: 'Copy Path',
+            icon: <Clipboard size={14} />,
+            disabled: isRoot,
+            disabledReason: isRoot ? '"This PC" has no filesystem path' : undefined,
+            onSelect: () => void handleCopyText(folder.path, 'Copied folder path'),
+          },
+          {
+            type: 'item',
+            id: 'qa-reveal',
+            label: 'Reveal in File Explorer',
+            icon: <ExternalLink size={14} />,
+            disabled: isRoot || source === 'known' && folder.path === THIS_PC_PATH,
+            disabledReason: isRoot ? 'Cannot reveal virtual root' : undefined,
+            onSelect: () => void handleRevealInExplorer(folder.path),
+          },
+        ],
+      });
+    },
+    [
+      handleCopyText,
+      handleOpenNewTab,
+      handleRevealInExplorer,
+      handleTogglePinFolder,
+      navigateAndRecord,
+      settings.pinnedFolders,
+    ]
+  );
+
+  // Unified Keybind Action Dispatcher (all 43 actions)
   const handleAction = useCallback(
     (action: KeybindAction) => {
       switch (action) {
@@ -216,8 +1749,6 @@ export const App: React.FC = () => {
           } else if (action === 'openFile' && item.kind === 'file') {
             void handleOpenItem(item);
           } else if (
-            // If user bound distinct keys for openFolder vs openFile, respect them;
-            // if both share the same key (like Enter), open whichever kind is focused.
             settings.keybinds.openFolder.some((b) => settings.keybinds.openFile.includes(b))
           ) {
             void handleOpenItem(item);
@@ -233,12 +1764,14 @@ export const App: React.FC = () => {
         case 'goBack':
           if (directory.filterQuery) {
             directory.setFilterQuery('');
+          } else if (directory.selectedPaths.size > 1) {
+            directory.clearSelection();
           } else {
-            directory.goBack();
+            handleGoUp();
           }
           break;
         case 'goRoot':
-          directory.goRoot();
+          handleGoRoot();
           break;
         case 'openInExplorer':
           void handleRevealInExplorer();
@@ -256,23 +1789,198 @@ export const App: React.FC = () => {
         case 'openSettings':
           setSettingsOpen((prev) => !prev);
           break;
+        case 'navHistoryBack':
+          handleHistoryBack();
+          break;
+        case 'navHistoryForward':
+          handleHistoryForward();
+          break;
+        case 'focusAddressBar':
+          setAddressError(null);
+          setIsEditingAddress(true);
+          break;
+        case 'refreshDir':
+          handleRefresh();
+          break;
+        case 'newTab':
+          handleOpenNewTab(THIS_PC_PATH, 'This PC');
+          break;
+        case 'closeTab':
+          handleCloseTab(explorerTabs.activeTabId);
+          break;
+        case 'nextTab':
+          handleCycleTab(1);
+          break;
+        case 'prevTab':
+          handleCycleTab(-1);
+          break;
+        case 'newFolder':
+          if (directory.currentPath === THIS_PC_PATH) {
+            showToast('info', 'Open a drive or folder first.');
+          } else {
+            setCreateDialog({ mode: 'folder' });
+          }
+          break;
+        case 'newFile':
+          if (directory.currentPath === THIS_PC_PATH) {
+            showToast('info', 'Open a drive or folder first.');
+          } else {
+            setCreateDialog({ mode: 'file' });
+          }
+          break;
+        case 'renameItem': {
+          const item = directory.selectedItem;
+          if (!item || item.kind === 'drive') {
+            showToast('info', 'Select a file or folder to rename.');
+          } else {
+            setRenameTarget(item);
+          }
+          break;
+        }
+        case 'copyItems':
+          handleCopyToClipboard();
+          break;
+        case 'cutItems':
+          handleCutToClipboard();
+          break;
+        case 'pasteItems':
+          handlePaste();
+          break;
+        case 'duplicateItems':
+          void handleDuplicate();
+          break;
+        case 'copyPath': {
+          const targets = getEffectiveTargets();
+          if (targets.length > 0) {
+            void handleCopyText(targets.map((t) => t.path).join('\n'), 'Copied path');
+          } else if (directory.currentPath !== THIS_PC_PATH) {
+            void handleCopyText(directory.currentPath, 'Copied folder path');
+          }
+          break;
+        }
+        case 'trashItems':
+          void handleTrash();
+          break;
+        case 'deletePermanent': {
+          const targets = getEffectiveTargets().filter((t) => t.kind !== 'drive');
+          if (targets.length === 0) {
+            showToast('info', 'Select a file or folder to delete.');
+          } else {
+            setDeleteConfirmItems(targets);
+          }
+          break;
+        }
+        case 'undoAction':
+          void handleUndo();
+          break;
+        case 'selectAll':
+          directory.selectAll();
+          break;
+        case 'toggleSelectFocused':
+          directory.toggleSelectFocused();
+          break;
+        case 'compressZip':
+          void handleCompressZip();
+          break;
+        case 'showProperties':
+          void handleOpenProperties();
+          break;
+        case 'openTerminal':
+          void handleOpenTerminal();
+          break;
+        case 'deepSearch':
+          setSearchOpen(true);
+          break;
+        case 'togglePreview':
+          void handleUpdateSettings({ ...settings, showPreviewPane: !settings.showPreviewPane });
+          break;
+        case 'toggleQuickAccess':
+          void handleUpdateSettings({ ...settings, showQuickAccess: !settings.showQuickAccess });
+          break;
+        case 'viewOrbit':
+          explorerTabs.setActiveTabViewMode('orbit');
+          break;
+        case 'viewDetails':
+          explorerTabs.setActiveTabViewMode('details');
+          break;
+        case 'viewGrid':
+          explorerTabs.setActiveTabViewMode('grid');
+          break;
       }
     },
     [
       directory,
+      explorerTabs,
+      getEffectiveTargets,
+      handleCloseTab,
+      handleCompressZip,
+      handleCopyText,
+      handleCopyToClipboard,
+      handleCutToClipboard,
+      handleCycleTab,
+      handleDuplicate,
+      handleGoRoot,
+      handleGoUp,
+      handleHistoryBack,
+      handleHistoryForward,
       handleOpenInIde,
       handleOpenItem,
+      handleOpenNewTab,
+      handleOpenProperties,
+      handleOpenTerminal,
+      handlePaste,
+      handleRefresh,
       handleRevealInExplorer,
+      handleTrash,
+      handleUndo,
       handleUpdateSettings,
       settings,
+      showToast,
     ]
   );
+
+  const anyModalOpen =
+    settingsOpen ||
+    Boolean(createDialog) ||
+    Boolean(renameTarget) ||
+    Boolean(deleteConfirmItems) ||
+    Boolean(conflictState) ||
+    Boolean(propertiesState) ||
+    searchOpen ||
+    Boolean(contextMenu) ||
+    isEditingAddress;
+
+  // Layered Escape handling for Settings & top-level overlays that don't trap it internally
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (contextMenu) {
+        e.preventDefault();
+        setContextMenu(null);
+        return;
+      }
+      if (settingsOpen) {
+        e.preventDefault();
+        setSettingsOpen(false);
+        return;
+      }
+      if (isEditingAddress) {
+        e.preventDefault();
+        setIsEditingAddress(false);
+        setAddressError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [contextMenu, isEditingAddress, settingsOpen]);
 
   useKeybinds({
     keybinds: settings.keybinds,
     invertScroll: settings.invertScroll,
     scrollSensitivity: settings.scrollSensitivity,
-    disabled: settingsOpen,
+    disabled: anyModalOpen,
+    allowSettingsToggle: settingsOpen,
+    captureWheel: viewMode === 'orbit',
     onAction: handleAction,
   });
 
@@ -280,13 +1988,100 @@ export const App: React.FC = () => {
     return <div className="boot-screen" aria-label="Loading BubbleExplorer" />;
   }
 
+  const tabSummaries: ExplorerTabSummary[] = explorerTabs.tabs.map((t) => ({
+    id: t.id,
+    title: t.title,
+    path: t.path,
+  }));
+
+  const sharedViewProps = {
+    items: directory.displayItems,
+    selectedIndex: directory.selectedIndex,
+    selectedPaths: directory.selectedPaths,
+    cutPaths,
+    currentPath: directory.currentPath,
+    currentDisplayName: directory.listing.displayName,
+    parentPath: directory.listing.parentPath,
+    loading: directory.loading,
+    error: directory.listing.error,
+    filterQuery: directory.filterQuery,
+    onItemClick: directory.handleItemClick,
+    onOpenItem: (item: FsItem) => void handleOpenItem(item),
+    onOpenInNewTab: (item: FsItem) => {
+      if (item.kind === 'folder' || item.kind === 'drive') {
+        handleOpenNewTab(item.path, item.name);
+      }
+    },
+    onContextMenuItem: openItemContextMenu,
+    onContextMenuBackground: openBackgroundContextMenu,
+    onDropOnFolder: handleDropOnFolder,
+    onDropExternalFiles: handleDropExternalFiles,
+    onGoBack: handleGoUp,
+  };
+
   return (
     <div className="app-shell">
+      <TooltipProvider />
+
       <TitleBar
+        tabs={tabSummaries}
+        activeTabId={explorerTabs.activeTabId}
+        onSelectTab={handleSelectTab}
+        onCloseTab={handleCloseTab}
+        onNewTab={() => handleOpenNewTab(THIS_PC_PATH, 'This PC')}
+        onDropOnTab={handleDropOnTab}
+        onContextMenuTab={openTabContextMenu}
+        currentPath={directory.currentPath}
         breadcrumbs={directory.listing.breadcrumbs}
+        canGoBack={explorerTabs.canGoBack}
+        canGoForward={explorerTabs.canGoForward}
+        canGoUp={Boolean(directory.listing.parentPath)}
+        onNavBack={handleHistoryBack}
+        onNavForward={handleHistoryForward}
+        onGoUp={handleGoUp}
+        onRefresh={handleRefresh}
+        onNavigateBreadcrumb={(targetPath) => {
+          if (targetPath === directory.currentPath) return;
+          const isRootOrAncestor =
+            targetPath === THIS_PC_PATH ||
+            directory.currentPath.toLowerCase().startsWith(targetPath.toLowerCase());
+          navigateAndRecord(targetPath, isRootOrAncestor ? 'out' : 'in');
+        }}
+        onOpenPathInNewTab={(path) => handleOpenNewTab(path)}
+        onContextMenuBreadcrumb={(crumb, e) => openFolderLinkContextMenu(crumb, 'crumb', e)}
+        onDropOnBreadcrumb={(sourcePaths, destPath, mode) =>
+          handleDropOnFolder(sourcePaths, destPath, mode)
+        }
+        isEditingAddress={isEditingAddress}
+        addressInputRef={addressInputRef}
+        addressError={addressError}
+        onStartAddressEdit={() => {
+          setAddressError(null);
+          setIsEditingAddress(true);
+        }}
+        onAddressSubmit={(raw) => void handleAddressSubmit(raw)}
+        onCancelAddressEdit={() => {
+          setIsEditingAddress(false);
+          setAddressError(null);
+        }}
+        isCurrentPinned={isCurrentPinned}
+        onTogglePinCurrent={() =>
+          handleTogglePinFolder(directory.currentPath, directory.listing.displayName)
+        }
+        onCopyCurrentPath={() => {
+          if (directory.currentPath !== THIS_PC_PATH) {
+            void handleCopyText(directory.currentPath, 'Copied current path');
+          }
+        }}
         filterQuery={directory.filterQuery}
         onFilterChange={directory.setFilterQuery}
         filterInputRef={filterInputRef}
+        onOpenDeepSearch={() => setSearchOpen(true)}
+        viewMode={viewMode}
+        onChangeViewMode={(mode: ViewMode) => explorerTabs.setActiveTabViewMode(mode)}
+        sortBy={settings.sortBy}
+        sortDirection={settings.sortDirection}
+        onChangeSort={(field, dir) => handleChangeSort(field, dir)}
         foldersOnly={settings.foldersOnly}
         onToggleFoldersOnly={() =>
           void handleUpdateSettings({ ...settings, foldersOnly: !settings.foldersOnly })
@@ -295,36 +2090,96 @@ export const App: React.FC = () => {
         onToggleHidden={() =>
           void handleUpdateSettings({ ...settings, showHidden: !settings.showHidden })
         }
-        onNavigateBreadcrumb={(targetPath) => {
-          if (targetPath === directory.currentPath) return;
-          const isRootOrAncestor =
-            targetPath === THIS_PC_PATH ||
-            directory.currentPath.toLowerCase().startsWith(targetPath.toLowerCase());
-          directory.navigateTo(targetPath, isRootOrAncestor ? 'out' : 'in');
-        }}
+        showQuickAccess={settings.showQuickAccess}
+        onToggleQuickAccess={() =>
+          void handleUpdateSettings({ ...settings, showQuickAccess: !settings.showQuickAccess })
+        }
+        showPreviewPane={settings.showPreviewPane}
+        onTogglePreviewPane={() =>
+          void handleUpdateSettings({ ...settings, showPreviewPane: !settings.showPreviewPane })
+        }
         onOpenSettings={() => setSettingsOpen(true)}
+        keybinds={settings.keybinds}
       />
 
-      <BubbleOrbit
-        currentPath={directory.currentPath}
-        currentDisplayName={directory.listing.displayName}
-        parentPath={directory.listing.parentPath}
-        items={directory.filteredItems}
-        selectedIndex={directory.selectedIndex}
-        maxVisibleBubbles={settings.maxVisibleBubbles}
-        animationSpeed={settings.animationSpeed}
-        transitionDirection={directory.transitionDirection}
-        transitionToken={directory.transitionToken}
-        loading={directory.loading}
-        error={directory.listing.error}
-        filterQuery={directory.filterQuery}
-        onSelectIndex={directory.selectIndex}
-        onOpenItem={(item) => void handleOpenItem(item)}
-        onGoBack={directory.goBack}
-      />
+      <div className="workspace-body">
+        {settings.showQuickAccess && (
+          <QuickAccessRail
+            knownFolders={knownFolders}
+            pinnedFolders={settings.pinnedFolders}
+            recentFolders={settings.recentFolders}
+            currentPath={directory.currentPath}
+            isCurrentPinned={isCurrentPinned}
+            onNavigate={(path) => {
+              if (path === directory.currentPath) return;
+              navigateAndRecord(path, path === THIS_PC_PATH ? 'out' : 'in');
+            }}
+            onOpenInNewTab={(path) => handleOpenNewTab(path)}
+            onOpenRecycleBin={() => void handleOpenRecycleBin()}
+            onPinCurrent={() =>
+              handleTogglePinFolder(directory.currentPath, directory.listing.displayName)
+            }
+            onUnpinFolder={(path) => handleTogglePinFolder(path)}
+            onContextMenuFolder={(item, source, e) =>
+              openFolderLinkContextMenu(item, source, e)
+            }
+            onDropOnFolder={handleDropOnFolder}
+          />
+        )}
+
+        <main className="workspace-main">
+          {viewMode === 'orbit' && (
+            <BubbleOrbit
+              {...sharedViewProps}
+              maxVisibleBubbles={settings.maxVisibleBubbles}
+              animationSpeed={settings.animationSpeed}
+              transitionDirection={directory.transitionDirection}
+              transitionToken={directory.transitionToken}
+              onSelectIndex={directory.selectIndex}
+            />
+          )}
+
+          {viewMode === 'details' && (
+            <DetailsView
+              {...sharedViewProps}
+              sortBy={settings.sortBy}
+              sortDirection={settings.sortDirection}
+              onChangeSort={(field) => handleChangeSort(field)}
+              onToggleSelectAll={directory.toggleSelectAll}
+            />
+          )}
+
+          {viewMode === 'grid' && (
+            <GridView {...sharedViewProps} onLoadThumbnail={loadThumbnail} />
+          )}
+        </main>
+
+        {settings.showPreviewPane && (
+          <PreviewPane
+            item={directory.selectedItem}
+            preview={previewData}
+            loading={previewLoading}
+            onClose={() =>
+              void handleUpdateSettings({ ...settings, showPreviewPane: false })
+            }
+            onOpenItem={(item) => void handleOpenItem(item)}
+            onOpenInIde={(item) => void handleOpenInIde(false, item)}
+            onCopyPath={(p) => void handleCopyText(p, 'Copied path')}
+            onShowProperties={(item) => void handleOpenProperties(item)}
+            onOpenTerminal={(item) =>
+              void handleOpenTerminal(
+                item.kind === 'file' ? getParentDirectoryPath(item.path) : item.path
+              )
+            }
+            onExtractZip={(item) => void handleExtractZip(item)}
+            onCopyContent={(text) => void handleCopyText(text, 'Copied file content')}
+          />
+        )}
+      </div>
 
       <ActionHud
         keybinds={settings.keybinds}
+        viewMode={viewMode}
         selectedItem={directory.selectedItem}
         currentPath={directory.currentPath}
         currentDisplayName={directory.listing.displayName}
@@ -332,9 +2187,135 @@ export const App: React.FC = () => {
         shiftEnterTarget={settings.shiftEnterTarget}
         onOpenIde={() => void handleOpenInIde(false)}
         onOpenFocused={() => void handleOpenItem(directory.selectedItem)}
-        onGoBack={directory.goBack}
+        onNewFolder={() => {
+          if (directory.currentPath === THIS_PC_PATH) {
+            showToast('info', 'Open a drive or folder first.');
+          } else {
+            setCreateDialog({ mode: 'folder' });
+          }
+        }}
+        onGoBack={handleGoUp}
         onOpenSettings={() => setSettingsOpen(true)}
       />
+
+      {settings.showStatusBar && (
+        <StatusBar
+          totalCount={directory.listing.items.length}
+          filteredCount={directory.displayItems.length}
+          isFiltering={Boolean(directory.filterQuery.trim())}
+          isRootThisPc={directory.currentPath === THIS_PC_PATH}
+          selectedCount={selectedItems.length}
+          selectedBytes={selectedBytes}
+          onClearSelection={directory.clearSelection}
+          clipboardMode={clipboard?.mode ?? null}
+          clipboardCount={clipboard?.paths.length ?? 0}
+          canPaste={Boolean(clipboard && clipboard.paths.length > 0 && directory.currentPath !== THIS_PC_PATH)}
+          onPaste={() => handlePaste()}
+          onClearClipboard={() => setClipboard(null)}
+          canUndo={undoStack.length > 0}
+          lastUndoLabel={undoStack[0]?.label}
+          onUndo={() => void handleUndo()}
+          hasFocusedItem={
+            Boolean(directory.selectedItem) || directory.currentPath !== THIS_PC_PATH
+          }
+          onShowProperties={() => void handleOpenProperties()}
+          viewMode={viewMode}
+          sortBy={settings.sortBy}
+          sortDirection={settings.sortDirection}
+          keybinds={settings.keybinds}
+        />
+      )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          entries={contextMenu.entries}
+          ariaLabel={contextMenu.ariaLabel}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {createDialog && (
+        <CreateEntryModal
+          mode={createDialog.mode}
+          parentPath={directory.currentPath}
+          onSubmit={(name, templateContent) => void handleCreateSubmit(name, templateContent)}
+          onClose={() => setCreateDialog(null)}
+        />
+      )}
+
+      {renameTarget && (
+        <RenameModal
+          item={renameTarget}
+          onSubmit={(newName) => void handleRenameSubmit(newName)}
+          onClose={() => setRenameTarget(null)}
+        />
+      )}
+
+      {deleteConfirmItems && (
+        <ConfirmDeleteModal
+          items={deleteConfirmItems}
+          onConfirm={() => void handleConfirmPermanentDelete()}
+          onClose={() => setDeleteConfirmItems(null)}
+        />
+      )}
+
+      {conflictState && (
+        <ConflictResolutionModal
+          conflicts={conflictState.conflicts}
+          operation={conflictState.operation}
+          onResolve={(policy) => {
+            const pending = conflictState;
+            setConflictState(null);
+            void executeTransfer(
+              pending.operation,
+              pending.sourcePaths,
+              pending.destDir,
+              policy,
+              pending.clearClipboardOnDone
+            );
+          }}
+          onCancel={() => setConflictState(null)}
+        />
+      )}
+
+      {propertiesState && (
+        <PropertiesModal
+          item={propertiesState.item}
+          properties={propertiesState.properties}
+          loading={propertiesState.loading}
+          error={propertiesState.error}
+          checksum={propertiesState.checksum}
+          checksumLoading={propertiesState.checksumLoading}
+          onComputeChecksum={() => void handleComputeChecksum()}
+          onToggleReadOnly={(next) => void handleToggleReadOnly(next)}
+          onCopyPath={(p) => void handleCopyText(p, 'Copied path')}
+          onRevealInExplorer={(p) => void handleRevealInExplorer(p)}
+          onClose={() => setPropertiesState(null)}
+        />
+      )}
+
+      {searchOpen && (
+        <SearchResultsOverlay
+          rootPath={directory.currentPath}
+          rootDisplayName={directory.listing.displayName}
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          onRunSearch={(q) => void handleRunSearch(q)}
+          results={searchResults}
+          loading={searchLoading}
+          truncated={searchTruncated}
+          error={searchError}
+          onOpenItem={(item) => {
+            setSearchOpen(false);
+            void handleOpenItem(item);
+          }}
+          onOpenFileLocation={handleOpenSearchLocation}
+          onContextMenuItem={(item, e) => openItemContextMenu(item, -1, e)}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsModal

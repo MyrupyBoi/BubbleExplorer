@@ -27,7 +27,9 @@ import type {
   KeybindCategory,
   ScrollSensitivity,
   ShiftEnterTarget,
+  ViewMode,
 } from '../../shared/types';
+import { bubbleApi } from '../utils/bubbleApi';
 import { KeybindRecorder } from './KeybindRecorder';
 
 type SettingsTab = 'ide' | 'keybinds' | 'feel';
@@ -101,7 +103,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleBrowseCustomIde = async () => {
-    const picked = await window.bubbleApi.pickExecutable();
+    const picked = await bubbleApi.pickExecutable();
     if (!picked) return;
     setCustomExec(picked);
     if (!customName.trim()) {
@@ -535,6 +537,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'feel' && (
             <section className="settings-section">
+              <div className="settings-group">
+                <h3>Workspace Layout</h3>
+
+                <div className="setting-row">
+                  <div>
+                    <div className="setting-title">Default view mode</div>
+                    <div className="setting-desc">
+                      Layout used for new tabs and initial startup.
+                    </div>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        { value: 'orbit', label: 'Orbit' },
+                        { value: 'details', label: 'Details' },
+                        { value: 'grid', label: 'Grid' },
+                      ] as Array<{ value: ViewMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={settings.defaultViewMode === opt.value ? 'is-active' : ''}
+                        onClick={() =>
+                          onUpdateSettings({ ...settings, defaultViewMode: opt.value })
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="setting-row is-toggle">
+                  <div>
+                    <div className="setting-title">Show Quick Access rail</div>
+                    <div className="setting-desc">
+                      Display system locations, pinned folders, and recent paths along the left edge.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.showQuickAccess}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, showQuickAccess: e.target.checked })
+                    }
+                  />
+                </label>
+
+                <label className="setting-row is-toggle">
+                  <div>
+                    <div className="setting-title">Show preview pane</div>
+                    <div className="setting-desc">
+                      Keep the right-hand inspector drawer open for text, image, archive, and folder previews.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.showPreviewPane}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, showPreviewPane: e.target.checked })
+                    }
+                  />
+                </label>
+
+                <label className="setting-row is-toggle">
+                  <div>
+                    <div className="setting-title">Show status bar</div>
+                    <div className="setting-desc">
+                      Display live item counts, selection size, clipboard pill, and Undo shortcut along the bottom.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.showStatusBar}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, showStatusBar: e.target.checked })
+                    }
+                  />
+                </label>
+              </div>
+
               <div className="settings-group">
                 <h3>Scroll Wheel & Orbital Ring</h3>
 
