@@ -15,6 +15,8 @@ import {
   undoOperation,
   validateEntryName,
 } from '../electron/fsOperations';
+import { isDriveRoot } from '../electron/fsService';
+import { NETWORK_PATH } from '../shared/types';
 
 async function exists(p: string): Promise<boolean> {
   try {
@@ -236,5 +238,25 @@ describe('fsOperations', () => {
     const missingDel = await deleteItemsPermanent([path.join(tempDir, 'missing.txt')]);
     expect(missingDel.ok).toBe(false);
     expect(missingDel.error).toBeTruthy();
+  });
+
+  // On Windows, path.resolve('\\\\nas') is C:\nas: a folder that has nothing to do with the computer.
+  it('refuses to change a computer on the network', async () => {
+    for (const server of ['\\\\nas', '\\\\nas\\', NETWORK_PATH]) {
+      const results = [
+        await trashItems([server]),
+        await deleteItemsPermanent([server]),
+        await renameItem(server, 'other'),
+        await copyItems([server], tempDir, 'keepBoth'),
+        await moveItems([server], tempDir, 'keepBoth'),
+        await duplicateItems([server]),
+        await createFolder(server, 'new'),
+      ];
+      for (const result of results) {
+        expect(result.ok).toBe(false);
+        expect(result.error).toMatch(/cannot|can't|open a/i);
+      }
+      expect(isDriveRoot(server)).toBe(true);
+    }
   });
 });

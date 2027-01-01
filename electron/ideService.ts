@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { THIS_PC_PATH, type ActionResult, type IdeConfig } from '../shared/types';
+import { isVirtualPath, type ActionResult, type IdeConfig } from '../shared/types';
 import { openPath } from './platformShell';
 
 interface IdePresetDefinition extends IdeConfig {
@@ -330,7 +330,7 @@ export function quoteShellArg(arg: string): string {
 }
 
 export function launchIde(ide: IdeConfig, targetPath: string): Promise<ActionResult> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
+  if (!targetPath || isVirtualPath(targetPath)) {
     return Promise.resolve({
       ok: false,
       error: 'Navigate into a drive or folder before opening it in your IDE.',
@@ -456,7 +456,7 @@ function spawnDetachedAttempt(
  * Opens an interactive terminal window rooted at `targetPath` (or its parent directory if it is a file).
  */
 export async function openTerminal(targetPath: string): Promise<ActionResult> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
+  if (!targetPath || isVirtualPath(targetPath)) {
     return {
       ok: false,
       error: 'Navigate into a drive or folder before opening a terminal.',
@@ -556,7 +556,7 @@ export async function openTerminal(targetPath: string): Promise<ActionResult> {
  * Opens the native OS "Open With" dialog for a file on Windows, or falls back to `openPath` elsewhere.
  */
 export async function openWithDialog(filePath: string): Promise<ActionResult> {
-  if (!filePath || filePath === THIS_PC_PATH) {
+  if (!filePath || isVirtualPath(filePath)) {
     return {
       ok: false,
       error: 'Select a file before using Open With.',

@@ -16,6 +16,7 @@ import {
   type UndoResult,
 } from '../shared/types';
 import { findLockers } from './jobs';
+import { isDriveRoot } from './fsService';
 import { callIsolatedHelper, hasHelper } from './nativeHelper';
 import { trashItem, trashPaths } from './platformShell';
 import { releaseBackup } from './replacedBackups';
@@ -42,12 +43,6 @@ const RESERVED_DOS_NAMES = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 
 function pathsEqual(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
-}
-
-function isDriveRoot(targetPath: string): boolean {
-  const normalized = path.resolve(targetPath);
-  const parsed = path.parse(normalized);
-  return normalized.toLowerCase() === parsed.root.toLowerCase();
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -82,7 +77,7 @@ function failedResult(err: unknown): TransferResult {
 export async function runElevated(request: ElevatedRequest, hwnd = 0): Promise<ElevatedResult> {
   try {
     const paths = request.paths.map((item) => path.resolve(item));
-    if (paths.length === 0 || paths.some(isDriveRoot)) {
+    if (paths.length === 0 || request.paths.some(isDriveRoot)) {
       return { ok: false, error: 'Select a file or folder first.' };
     }
     if ('name' in request) {
@@ -287,8 +282,8 @@ export async function saveNewFile(
 }
 
 export async function renameItem(targetPath: string, newName: string): Promise<TransferResult> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
-    return { ok: false, error: 'Cannot rename This PC.', createdPaths: [] };
+  if (!targetPath || isVirtualPath(targetPath)) {
+    return { ok: false, error: 'Cannot rename this location.', createdPaths: [] };
   }
 
   const validation = validateEntryName(newName);
@@ -349,7 +344,8 @@ function dedupeResolvedPaths(sourcePaths: string[]): string[] {
   const unique: string[] = [];
   for (const raw of sourcePaths) {
     if (!raw || raw === THIS_PC_PATH) continue;
-    const resolved = path.resolve(raw);
+    // Resolving `\\server` would name a local folder. The operations refuse it like a drive.
+    const resolved = isVirtualPath(raw) ? raw : path.resolve(raw);
     const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -403,11 +399,11 @@ async function transferItems(
       return { ok: false, error: 'Destination path is not a folder.', createdPaths: [] };
     }
     for (const src of dedupeResolvedPaths(sourcePaths)) {
-      const srcStat = await fs.lstat(src);
-      const name = path.basename(src);
       if (isDriveRoot(src)) {
         return { ok: false, error: `Cannot ${operation} a drive root.`, createdPaths: [] };
       }
+      const srcStat = await fs.lstat(src);
+      const name = path.basename(src);
       const isSameDir = pathsEqual(path.dirname(src), resolvedDest);
       if (isSameDir && operation === 'move') continue;
       if (srcStat.isDirectory() && isSameOrDescendant(src, resolvedDest)) {

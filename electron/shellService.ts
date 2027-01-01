@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
-  THIS_PC_PATH,
+  isVirtualPath,
   type ActionResult,
   type ShellMenuResult,
   type ShellVerb,
@@ -14,7 +14,7 @@ import { lstatOrNull } from './transferEngine';
 const ALLOWED_VERBS: readonly ShellVerb[] = ['properties', 'print', 'runas'];
 
 function checkPaths(paths: string[]): string[] {
-  const valid = paths.filter((p) => typeof p === 'string' && p !== THIS_PC_PATH && path.isAbsolute(p));
+  const valid = paths.filter((p) => typeof p === 'string' && !isVirtualPath(p) && path.isAbsolute(p));
   if (valid.length === 0 || valid.length !== paths.length) throw new Error('Select an item first.');
   return valid.map((p) => path.resolve(p));
 }

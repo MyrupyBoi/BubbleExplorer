@@ -298,7 +298,9 @@ export async function listDrives(): Promise<FsItem[]> {
   return listPosixRoots();
 }
 
+/** Drives, shared folders, and places that are no folders at all. None of them can be changed. */
 export function isDriveRoot(resolvedPath: string): boolean {
+  if (isVirtualPath(resolvedPath)) return true;
   if (!resolvedPath) return false;
   const normalized = path.resolve(resolvedPath);
   const parsed = path.parse(normalized);
@@ -427,7 +429,7 @@ export async function listDirectory(
 
 /** Opens a file. Folders, and shortcuts to folders, come back in `navigateTo` instead. */
 export async function openFileDefault(filePath: string): Promise<OpenFileResult> {
-  if (!filePath || filePath === THIS_PC_PATH) {
+  if (!filePath || isVirtualPath(filePath)) {
     return { ok: false, error: 'Cannot open "This PC" as a file.' };
   }
   const resolved = path.resolve(filePath);
@@ -442,7 +444,7 @@ export async function openFileDefault(filePath: string): Promise<OpenFileResult>
 }
 
 export async function revealInExplorer(targetPath: string): Promise<ActionResult> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
+  if (!targetPath || isVirtualPath(targetPath)) {
     return { ok: false, error: 'Select a drive or folder to reveal in File Explorer.' };
   }
   const resolved = path.resolve(targetPath);
@@ -631,6 +633,9 @@ export async function readFilePreview(
   targetPath: string,
   zipLister?: (p: string) => Promise<Array<{ path: string; sizeBytes: number; isDirectory: boolean }>>
 ): Promise<FilePreviewData> {
+  if (targetPath && targetPath !== THIS_PC_PATH && isVirtualPath(targetPath)) {
+    return { ok: true, kind: 'folder' };
+  }
   if (!targetPath || targetPath === THIS_PC_PATH) {
     try {
       const drives = await listDrives();
@@ -798,8 +803,8 @@ async function computeFolderTotals(
 export async function getItemProperties(
   targetPath: string
 ): Promise<{ ok: boolean; properties?: ItemProperties; error?: string }> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
-    return { ok: false, error: 'Properties are not available for This PC.' };
+  if (!targetPath || isVirtualPath(targetPath)) {
+    return { ok: false, error: 'Properties are not available for this location.' };
   }
 
   const resolved = path.resolve(targetPath);
@@ -909,7 +914,7 @@ export async function getItemProperties(
 export async function computeChecksum(
   filePath: string
 ): Promise<{ ok: boolean; sha256?: string; error?: string }> {
-  if (!filePath || filePath === THIS_PC_PATH) {
+  if (!filePath || isVirtualPath(filePath)) {
     return { ok: false, error: 'Select a file to compute its checksum.' };
   }
 
@@ -939,7 +944,7 @@ export async function computeChecksum(
 }
 
 export async function setReadOnly(targetPath: string, readOnly: boolean): Promise<ActionResult> {
-  if (!targetPath || targetPath === THIS_PC_PATH) {
+  if (!targetPath || isVirtualPath(targetPath)) {
     return { ok: false, error: 'Cannot change read-only attribute for This PC.' };
   }
 

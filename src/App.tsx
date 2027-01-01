@@ -107,7 +107,10 @@ import { Toast, type ToastMessage } from './components/Toast';
 const PRINTABLE_EXTS = new Set(
   'txt log pdf rtf doc docx xls xlsx ppt pptx jpg jpeg png bmp gif tif tiff htm html'.split(' ')
 );
-const canRenameDrive = (drive: FsItem): boolean => isWindowsApp && !drive.driveMeta?.isNetwork;
+/** `\\server\share` */
+const SHARE_ROOT = /^\\\\[^\\]+\\[^\\]+\\?$/;
+const canRenameDrive = (item: FsItem): boolean =>
+  isWindowsApp && item.kind === 'drive' && !item.driveMeta?.isNetwork;
 const PROGRAM_EXTS = new Set('exe msi bat cmd'.split(' '));
 
 const MAX_RECENT_FOLDERS = 8;
@@ -1575,6 +1578,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           ? selectedItems
           : [item];
       const isDrive = item.kind === 'drive';
+      // Drives, network computers and shared folders can't be changed like files.
+      const isFixed = isDrive || isVirtualPath(item.path) || SHARE_ROOT.test(item.path);
       const isFolder = item.kind === 'folder' || isDrive;
       const isArchive = item.kind === 'file' && ARCHIVE_EXTENSION.test(item.name);
       const single = targets.length === 1;
@@ -1697,7 +1702,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
                   },
             ]
           : []),
-        ...(isWindowsApp && single && /^\\\\[^\\]+\\[^\\]+\\?$/.test(item.path)
+        ...(isWindowsApp && single && SHARE_ROOT.test(item.path)
           ? [
               {
                 type: 'item' as const,
@@ -1756,8 +1761,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Compress to ZIP',
           icon: <Archive size={14} />,
           shortcut: firstKey(kb.compressZip),
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot archive an entire drive root' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot archive an entire drive root' : undefined,
           onSelect: () => void handleCompressZip(targets),
         },
         { type: 'separator', id: 'sep-edit' },
@@ -1767,8 +1772,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Cut',
           icon: <Scissors size={14} />,
           shortcut: firstKey(kb.cutItems),
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot cut a drive root' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot cut a drive root' : undefined,
           onSelect: () => handleCutToClipboard(targets),
         },
         {
@@ -1777,8 +1782,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Copy',
           icon: <Copy size={14} />,
           shortcut: firstKey(kb.copyItems),
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot copy a drive root' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot copy a drive root' : undefined,
           onSelect: () => handleCopyToClipboard(targets),
         },
         {
@@ -1787,8 +1792,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Duplicate',
           icon: <CopyPlus size={14} />,
           shortcut: firstKey(kb.duplicateItems),
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot duplicate a drive root' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot duplicate a drive root' : undefined,
           onSelect: () => void handleDuplicate(targets),
         },
         {
@@ -1805,8 +1810,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           id: 'create-shortcut',
           label: 'Create Shortcut',
           icon: <Link2 size={14} />,
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Shortcuts to drives belong on the desktop' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Shortcuts to drives belong on the desktop' : undefined,
           onSelect: () => void handleCreateShortcut(targets),
         },
         { type: 'separator', id: 'sep-mutate' },
@@ -1816,8 +1821,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Rename',
           icon: <Pencil size={14} />,
           shortcut: firstKey(kb.renameItem),
-          disabled: !single || (isDrive && !canRenameDrive(item)),
-          disabledReason: isDrive
+          disabled: !single || (isFixed && !canRenameDrive(item)),
+          disabledReason: isFixed
             ? 'Cannot rename this drive'
             : !single
               ? 'Select a single item to rename'
@@ -1830,8 +1835,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Move to Recycle Bin',
           icon: <Trash2 size={14} />,
           shortcut: firstKey(kb.trashItems),
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot send a drive root to Recycle Bin' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot send a drive root to Recycle Bin' : undefined,
           onSelect: () => void handleTrash(targets),
         },
         {
@@ -1841,8 +1846,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           icon: <Trash2 size={14} />,
           shortcut: firstKey(kb.deletePermanent),
           danger: true,
-          disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot delete a drive root' : undefined,
+          disabled: isFixed,
+          disabledReason: isFixed ? 'Cannot delete a drive root' : undefined,
           onSelect: () => {
             setDeleteIsUnrecyclable(false);
             setDeleteConfirmItems(targets);

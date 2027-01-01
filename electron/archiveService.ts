@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import {
   ARCHIVE_EXTENSION,
-  THIS_PC_PATH,
+  isVirtualPath,
   type ActionResult,
   type ArchiveEntry,
   type ArchiveListing,
@@ -437,7 +437,7 @@ export async function compressToZip(
       createdPaths: [],
     };
   }
-  if (cleanedSources.some((p) => p === THIS_PC_PATH)) {
+  if (cleanedSources.some(isVirtualPath)) {
     return {
       ok: false,
       error: 'Cannot compress This PC directly. Select files or folders inside a drive.',
@@ -910,7 +910,7 @@ export async function extractZip(
   ctx: TransferContext = {},
   only?: string[]
 ): Promise<TransferResult> {
-  if (!zipPath || zipPath === THIS_PC_PATH) {
+  if (!zipPath || isVirtualPath(zipPath)) {
     return {
       ok: false,
       error: 'Select a valid ZIP archive to extract.',
