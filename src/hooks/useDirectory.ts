@@ -37,8 +37,8 @@ export interface LoadPathOptions {
 export interface UseDirectoryOptions {
   foldersOnly: boolean;
   showHidden: boolean;
-  sortBy: SortField;
-  sortDirection: SortDirection;
+  /** How the items of a folder are sorted. */
+  getSort: (folderPath: string) => { sortBy: SortField; sortDirection: SortDirection };
   /** Opened on mount. Defaults to "This PC". */
   initialTarget?: LaunchTarget;
   onListingLoaded?: (listing: DirectoryListing, isNavigation: boolean) => void;
@@ -47,8 +47,7 @@ export interface UseDirectoryOptions {
 export function useDirectory({
   foldersOnly,
   showHidden,
-  sortBy,
-  sortDirection,
+  getSort,
   initialTarget,
   onListingLoaded,
 }: UseDirectoryOptions) {
@@ -75,16 +74,15 @@ export function useDirectory({
   const selectedItemPathRef = useRef<string | null>(null);
   const initialFocusRef = useRef<string | null>(initialTarget?.focusPath ?? null);
   const onListingLoadedRef = useRef(onListingLoaded);
-  const sortByRef = useRef(sortBy);
-  const sortDirectionRef = useRef(sortDirection);
+  const getSortRef = useRef(getSort);
   const filterQueryRef = useRef(filterQuery);
 
   currentPathRef.current = currentPath;
   onListingLoadedRef.current = onListingLoaded;
-  sortByRef.current = sortBy;
-  sortDirectionRef.current = sortDirection;
+  getSortRef.current = getSort;
   filterQueryRef.current = filterQuery;
 
+  const { sortBy, sortDirection } = getSort(listing.path);
   const sortedItems = useMemo<FsItem[]>(
     () => sortFsItems(listing.items, sortBy, sortDirection),
     [listing.items, sortBy, sortDirection]
@@ -148,8 +146,9 @@ export function useDirectory({
         }
 
         const effectiveFilter = clearFilter ? '' : filterQueryRef.current;
+        const sort = getSortRef.current(result.path);
         const nextDisplay = filterFsItems(
-          sortFsItems(result.items, sortByRef.current, sortDirectionRef.current),
+          sortFsItems(result.items, sort.sortBy, sort.sortDirection),
           effectiveFilter
         );
 
@@ -211,7 +210,7 @@ export function useDirectory({
   useEffect(() => {
     return bubbleApi.onDirectoryChanged((changedPath) => {
       const active = currentPathRef.current;
-      if (!active || active === THIS_PC_PATH) return;
+      if (!active) return;
       if (normalizeComparePath(changedPath) !== normalizeComparePath(active)) return;
       void loadPath(active, {
         direction: 'none',

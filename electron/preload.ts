@@ -11,6 +11,8 @@ import type {
   SearchQueryOptions,
   ShellVerb,
   UndoRecord,
+  DetailsColumn,
+  DriveCommand,
 } from '../shared/types';
 
 function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
@@ -80,6 +82,14 @@ const api: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('settings:changed', callback),
   getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
   setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
+  getItemDetails: (paths: string[], columns: DetailsColumn[]) => ipcRenderer.invoke('fs:details', paths, columns),
+  listRecycleBin: () => ipcRenderer.invoke('recycleBin:list'),
+  emptyRecycleBin: () => ipcRenderer.invoke('recycleBin:empty'),
+  runDriveCommand: (command: DriveCommand, target: string, label?: string) => ipcRenderer.invoke('drive:command', command, target, label),
+  connectShare: (targetPath: string) => ipcRenderer.invoke('network:connect', targetPath),
+  setCloudPinned: (paths: string[], pinned: boolean) => ipcRenderer.invoke('fs:cloudPinned', paths, pinned),
+  getThumbnail: (filePath: string, size: number) => ipcRenderer.invoke('fs:thumbnail', filePath, size),
+  getFileIcon: (filePath: string) => ipcRenderer.invoke('fs:icon', filePath),
   cancelSearch: (searchId: number) => ipcRenderer.invoke('fs:cancelSearch', searchId),
   listArchive: (zipPath: string) => ipcRenderer.invoke('fs:listArchive', zipPath),
   openArchiveEntry: (zipPath: string, entryPath: string) => ipcRenderer.invoke('fs:openArchiveEntry', zipPath, entryPath),

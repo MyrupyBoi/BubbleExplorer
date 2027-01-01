@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   THIS_PC_PATH,
+  isVirtualPath,
   type ConflictPolicy,
   type ConflictResolutions,
   type ElevatedRequest,
@@ -189,7 +190,7 @@ export function validateEntryName(rawName: string): {
 }
 
 export async function createFolder(parentPath: string, name: string): Promise<TransferResult> {
-  if (!parentPath || parentPath === THIS_PC_PATH) {
+  if (!parentPath || isVirtualPath(parentPath)) {
     return { ok: false, error: 'Cannot create a folder inside This PC.', createdPaths: [] };
   }
 
@@ -225,7 +226,7 @@ export async function createFile(
   name: string,
   initialContent = ''
 ): Promise<TransferResult> {
-  if (!parentPath || parentPath === THIS_PC_PATH) {
+  if (!parentPath || isVirtualPath(parentPath)) {
     return { ok: false, error: 'Cannot create a file inside This PC.', createdPaths: [] };
   }
 
@@ -388,7 +389,7 @@ async function transferItems(
   resolutions: ConflictResolutions,
   ctx: TransferContext
 ): Promise<TransferResult> {
-  if (!destDir || destDir === THIS_PC_PATH) {
+  if (!destDir || isVirtualPath(destDir)) {
     return { ok: false, error: `Cannot ${operation} items into This PC.`, createdPaths: [] };
   }
 
@@ -643,7 +644,7 @@ export async function deleteItemsPermanent(
       continue;
     }
     try {
-      await removeTree(target, ctx);
+      if (await removeTree(target, ctx)) await forgetTrashedItem(target);
     } catch (err) {
       if (err instanceof TransferCancelledError) return { ok: false, error: 'Cancelled.', cancelled: true };
       const cause = err instanceof DeleteStopped ? err.cause : err;
@@ -775,11 +776,18 @@ async function undoMove(
   });
 }
 
-/** Windows keeps the original name of `$Rxxxxxx` in a small `$Ixxxxxx` file next to it. */
+/** Removes the small file that holds an item's original name: `$Ixxxxxx` for `$Rxxxxxx` on Windows. */
 export async function forgetTrashedItem(trashedPath: string): Promise<void> {
   const name = path.basename(trashedPath);
-  if (!name.startsWith('$R')) return;
-  const infoPath = path.join(path.dirname(trashedPath), `$I${name.slice(2)}`);
+  const dir = path.dirname(trashedPath);
+  let infoPath: string;
+  if (name.startsWith('$R') && /[\\/]\$Recycle\.Bin[\\/]/i.test(trashedPath)) {
+    infoPath = path.join(dir, `$I${name.slice(2)}`);
+  } else if (dir.endsWith(path.join('Trash', 'files'))) {
+    infoPath = path.join(dir, '..', 'info', `${name}.trashinfo`);
+  } else {
+    return;
+  }
   await fs.rm(infoPath, { force: true }).catch(() => {});
 }
 

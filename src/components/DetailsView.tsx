@@ -4,28 +4,21 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileJson,
-  FileText,
-  Folder,
-  HardDrive,
-  Link2,
   Lock,
   Minus,
   Sparkles,
 } from 'lucide-react';
-import { THIS_PC_PATH, type FsItem, type SortDirection, type SortField } from '../../shared/types';
+import { THIS_PC_PATH, isVirtualPath, type DetailsColumn, type FsItem, type SortDirection, type SortField } from '../../shared/types';
 import {
   formatBytes,
   formatDateShort,
   getDriveUsageRatio,
-  getFileIconCategory,
   getItemTypeLabel,
 } from '../utils/sortAndFilter';
+import { useItemDetails } from '../hooks/useItemDetails';
 import { useVirtualItems } from '../hooks/useVirtualItems';
+import { ItemFlags, ItemIcon } from './ItemIcon';
+import { SignInButton } from './SignInButton';
 import { useDropTargets } from '../hooks/useDropTargets';
 import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 
@@ -39,10 +32,15 @@ export interface DetailsViewProps {
   parentPath: string | null;
   loading: boolean;
   error?: string;
+  /** Set when signing in to the server may help. */
+  onSignIn?: () => void;
   filterQuery: string;
   sortBy: SortField;
   sortDirection: SortDirection;
   onChangeSort: (field: SortField) => void;
+  /** Extra columns next to the usual ones. */
+  columns: DetailsColumn[];
+  onContextMenuHeader: (e: React.MouseEvent) => void;
   onToggleSelectAll: () => void;
   onItemClick: (item: FsItem, index: number, e: React.MouseEvent) => void;
   onOpenItem: (item: FsItem) => void;
@@ -80,26 +78,24 @@ const COLUMNS: Array<{ field: SortField; label: string; className: string; hint:
   },
 ];
 
-function renderItemIcon(item: FsItem, size: number) {
-  switch (getFileIconCategory(item)) {
-    case 'drive':
-      return <HardDrive size={size} strokeWidth={1.8} />;
-    case 'folder':
-      return <Folder size={size} strokeWidth={1.8} />;
-    case 'json':
-      return <FileJson size={size} strokeWidth={1.8} />;
-    case 'code':
-      return <FileCode2 size={size} strokeWidth={1.8} />;
-    case 'image':
-      return <FileImage size={size} strokeWidth={1.8} />;
-    case 'archive':
-      return <FileArchive size={size} strokeWidth={1.8} />;
-    case 'text':
-      return <FileText size={size} strokeWidth={1.8} />;
-    default:
-      return <File size={size} strokeWidth={1.8} />;
-  }
-}
+const CREATED_COLUMN: (typeof COLUMNS)[number] = {
+  field: 'created',
+  label: 'Date Created',
+  className: 'details-col-extra',
+  hint: 'Sort by the date each item was created',
+};
+
+export const DETAILS_COLUMN_LABELS: Record<DetailsColumn, string> = {
+  created: 'Date Created',
+  dimensions: 'Dimensions',
+  length: 'Length',
+  dateTaken: 'Date Taken',
+  title: 'Title',
+  authors: 'Authors',
+  artists: 'Artists',
+  album: 'Album',
+  tags: 'Tags',
+};
 
 function buildRowTooltipDetail(item: FsItem): string {
   const parts: string[] = [getItemTypeLabel(item)];
@@ -136,10 +132,13 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
   parentPath,
   loading,
   error,
+  onSignIn,
   filterQuery,
   sortBy,
   sortDirection,
   onChangeSort,
+  columns,
+  onContextMenuHeader,
   onToggleSelectAll,
   onItemClick,
   onOpenItem,
@@ -150,8 +149,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
   onGoBack,
 }) => {
   const { activeKey: dropTargetPath, dropTarget } = useDropTargets(onDropItems);
-  const isThisPc = currentPath === THIS_PC_PATH;
-  const canDropOnStage = !isThisPc;
+  const canDropOnStage = !isVirtualPath(currentPath);
 
   const { scrollRef, listRef, range } = useVirtualItems<HTMLDivElement, HTMLTableSectionElement>({
     count: items.length,
@@ -159,6 +157,11 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
     focusKey: items[selectedIndex]?.path ?? '',
     getCoveredTop: (scroller) => scroller.querySelector('thead')?.offsetHeight ?? 0,
   });
+  const visibleItems = useMemo(
+    () => items.slice(range.start, range.end),
+    [items, range.start, range.end]
+  );
+  const getDetails = useItemDetails(visibleItems, columns);
 
   const selectedCountInView = useMemo(() => {
     if (selectedPaths.size === 0 || items.length === 0) return 0;
@@ -184,8 +187,19 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
       <div className="ambient-glow" aria-hidden="true" />
 
       <div className="details-table-scroll" ref={scrollRef}>
-        <table className="details-table" aria-label={`Contents of ${currentDisplayName}`}>
-          <thead className="details-thead">
+        <table
+          className="details-table"
+          style={columns.length > 0 ? { minWidth: 700 + columns.length * 150 } : undefined}
+          aria-label={`Contents of ${currentDisplayName}`}
+        >
+          <thead
+            className="details-thead"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onContextMenuHeader(e);
+            }}
+          >
             <tr>
               <th className="details-col-check" scope="col">
                 <button
@@ -211,7 +225,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                   ) : null}
                 </button>
               </th>
-              {COLUMNS.map((col) => {
+              {(columns.includes('created') ? [...COLUMNS, CREATED_COLUMN] : COLUMNS).map((col) => {
                 const isActive = sortBy === col.field;
                 const nextDir = isActive && sortDirection === 'asc' ? 'descending' : 'ascending';
                 return (
@@ -232,7 +246,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                       data-tooltip-detail={
                         isActive
                           ? `Currently ${sortDirection === 'asc' ? 'ascending' : 'descending'} · Click to sort ${nextDir}`
-                          : col.hint
+                          : `${col.hint} · Right-click to choose columns`
                       }
                       data-tooltip-placement="bottom"
                     >
@@ -250,15 +264,22 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                   </th>
                 );
               })}
+              {columns
+                .filter((column) => column !== 'created')
+                .map((column) => (
+                  <th key={column} className="details-col-extra" scope="col">
+                    <span className="details-plain-header">{DETAILS_COLUMN_LABELS[column]}</span>
+                  </th>
+                ))}
             </tr>
           </thead>
 
           <tbody>
             {parentPath && (
               <tr
-                className={`details-row details-parent-row ${parentPath !== THIS_PC_PATH && dropTargetPath === parentPath ? 'is-drop-target' : ''}`}
+                className={`details-row details-parent-row ${dropTargetPath === parentPath ? 'is-drop-target' : ''}`}
                 onDoubleClick={onGoBack}
-                {...dropTarget(parentPath === THIS_PC_PATH ? null : parentPath)}
+                {...dropTarget(isVirtualPath(parentPath) ? null : parentPath)}
                 data-tooltip="Parent folder"
                 data-tooltip-detail={
                   parentPath !== THIS_PC_PATH
@@ -267,7 +288,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                 }
               >
                 <td className="details-col-check" />
-                <td className="details-col-name" colSpan={4}>
+                <td className="details-col-name" colSpan={4 + columns.length}>
                   <button
                     type="button"
                     className="details-parent-btn"
@@ -291,7 +312,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
 
           <tbody ref={listRef}>
             {range.before > 0 && <tr aria-hidden="true" style={{ height: range.before }} />}
-            {items.slice(range.start, range.end).map((item, offset) => {
+            {visibleItems.map((item, offset) => {
               const index = range.start + offset;
               const isFocused = index === selectedIndex;
               const isSelected = selectedPaths.has(item.path);
@@ -369,27 +390,10 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                   <td className="details-col-name">
                     <div className="details-name-cell">
                       <span className="details-item-icon" aria-hidden="true">
-                        {renderItemIcon(item, 17)}
+                        <ItemIcon item={item} size={17} />
                       </span>
                       <span className="details-item-name">{item.name}</span>
-                      {item.isSymlink && (
-                        <span
-                          className="details-item-flag"
-                          aria-label="Symbolic link"
-                          data-tooltip="Symbolic link"
-                        >
-                          <Link2 size={12} />
-                        </span>
-                      )}
-                      {item.isReadOnly && (
-                        <span
-                          className="details-item-flag"
-                          aria-label="Read-only"
-                          data-tooltip="Read-only"
-                        >
-                          <Lock size={11} />
-                        </span>
-                      )}
+                      <ItemFlags item={item} />
                     </div>
                   </td>
                   <td className="details-col-modified">{modifiedLabel || '—'}</td>
@@ -409,6 +413,16 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                       <span className="details-mono-size">{sizeLabel || '—'}</span>
                     )}
                   </td>
+                  {columns.includes('created') && (
+                    <td className="details-col-extra">{formatDateShort(item.createdMs) || '—'}</td>
+                  )}
+                  {columns
+                    .filter((column) => column !== 'created')
+                    .map((column) => (
+                      <td key={column} className="details-col-extra">
+                        {getDetails(item)?.[column] ?? ''}
+                      </td>
+                    ))}
                 </tr>
               );
             })}
@@ -427,6 +441,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
           <div className="view-state-banner is-error">
             <Lock size={15} />
             <span>{error}</span>
+            <SignInButton onSignIn={onSignIn} />
           </div>
         )}
 

@@ -10,12 +10,13 @@ import {
   Monitor,
   Music,
   Pin,
+  Network,
   Trash2,
   Video,
   X,
 } from 'lucide-react';
 import type { BreadcrumbItem, KnownFolderEntry } from '../../shared/types';
-import { THIS_PC_PATH } from '../../shared/types';
+import { THIS_PC_PATH, isVirtualPath } from '../../shared/types';
 import { useDropTargets } from '../hooks/useDropTargets';
 import type { DropHandler } from '../utils/dragAndDrop';
 import { tooltipProps } from './Tooltip';
@@ -61,6 +62,8 @@ function renderKnownIcon(icon: KnownFolderEntry['icon']): React.ReactNode {
       return <Music size={14} />;
     case 'videos':
       return <Video size={14} />;
+    case 'network':
+      return <Network size={14} />;
     case 'trash':
       return <Trash2 size={14} />;
     default:
@@ -105,10 +108,10 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
               const isActive = !isTrash && normalizePathKey(entry.path) === currentKey;
               const key = `known:${entry.id}`;
               const isDropTarget = dragKey === key;
-              const allowDrop = !isTrash && !isRoot;
+              const allowDrop = !isTrash && !isVirtualPath(entry.path);
 
               const detail = isTrash
-                ? 'Open system Recycle Bin'
+                ? 'Restore deleted items or empty it'
                 : isRoot
                   ? 'System drives · Middle-click to open in new tab'
                   : `${entry.path} · Middle-click to open in new tab · Drop items here`;

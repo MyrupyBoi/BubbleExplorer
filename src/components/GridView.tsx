@@ -1,28 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileJson,
-  FileText,
-  Folder,
-  HardDrive,
-  Link2,
   Lock,
   Sparkles,
 } from 'lucide-react';
-import { THIS_PC_PATH, type FsItem } from '../../shared/types';
+import { isVirtualPath, type FsItem } from '../../shared/types';
 import {
   formatBytes,
   formatDateShort,
   getDriveUsageRatio,
-  getFileIconCategory,
   getItemTypeLabel,
   isImageExtension,
 } from '../utils/sortAndFilter';
+import { isWindowsApp } from '../utils/platform';
 import { useVirtualItems } from '../hooks/useVirtualItems';
+import { ItemFlags, ItemIcon } from './ItemIcon';
+import { SignInButton } from './SignInButton';
 import { useDropTargets } from '../hooks/useDropTargets';
 import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 
@@ -36,6 +29,8 @@ export interface GridViewProps {
   parentPath: string | null;
   loading: boolean;
   error?: string;
+  /** Set when signing in to the server may help. */
+  onSignIn?: () => void;
   filterQuery: string;
   onLoadThumbnail?: (filePath: string) => Promise<string | null>;
   onItemClick: (item: FsItem, index: number, e: React.MouseEvent) => void;
@@ -45,27 +40,6 @@ export interface GridViewProps {
   onContextMenuBackground: (e: React.MouseEvent) => void;
   onDropItems?: DropHandler;
   onGoBack: () => void;
-}
-
-function renderItemIcon(item: FsItem, size: number) {
-  switch (getFileIconCategory(item)) {
-    case 'drive':
-      return <HardDrive size={size} strokeWidth={1.6} />;
-    case 'folder':
-      return <Folder size={size} strokeWidth={1.6} />;
-    case 'json':
-      return <FileJson size={size} strokeWidth={1.6} />;
-    case 'code':
-      return <FileCode2 size={size} strokeWidth={1.6} />;
-    case 'image':
-      return <FileImage size={size} strokeWidth={1.6} />;
-    case 'archive':
-      return <FileArchive size={size} strokeWidth={1.6} />;
-    case 'text':
-      return <FileText size={size} strokeWidth={1.6} />;
-    default:
-      return <File size={size} strokeWidth={1.6} />;
-  }
 }
 
 function buildCardMetaText(item: FsItem): string {
@@ -118,13 +92,17 @@ const GridThumbnail: React.FC<GridThumbnailProps> = ({ item, onLoadThumbnail }) 
   const [inView, setInView] = useState(false);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const shouldLoad = item.kind === 'file' && isImageExtension(item.extension) && Boolean(onLoadThumbnail);
+  const shouldLoad =
+    Boolean(onLoadThumbnail) &&
+    item.kind === 'file' &&
+    item.cloudStatus !== 'online' &&
+    (isWindowsApp || isImageExtension(item.extension));
 
   useEffect(() => {
     setThumbUrl(null);
     setFailed(false);
     setInView(false);
-  }, [item.path]);
+  }, [item.path, item.modifiedMs]);
 
   useEffect(() => {
     if (!shouldLoad) return;
@@ -185,7 +163,7 @@ const GridThumbnail: React.FC<GridThumbnailProps> = ({ item, onLoadThumbnail }) 
         />
       ) : (
         <span className="grid-card-icon" aria-hidden="true">
-          {renderItemIcon(item, 36)}
+          <ItemIcon item={item} size={36} strokeWidth={1.6} />
         </span>
       )}
     </div>
@@ -201,6 +179,7 @@ export const GridView: React.FC<GridViewProps> = ({
   currentDisplayName,
   loading,
   error,
+  onSignIn,
   filterQuery,
   onLoadThumbnail,
   onItemClick,
@@ -211,8 +190,7 @@ export const GridView: React.FC<GridViewProps> = ({
   onDropItems,
 }) => {
   const { activeKey: dropTargetPath, dropTarget } = useDropTargets(onDropItems);
-  const isThisPc = currentPath === THIS_PC_PATH;
-  const canDropOnStage = !isThisPc;
+  const canDropOnStage = !isVirtualPath(currentPath);
   const { scrollRef, listRef, range } = useVirtualItems<HTMLElement, HTMLDivElement>({
     count: items.length,
     focusIndex: selectedIndex,
@@ -310,12 +288,9 @@ export const GridView: React.FC<GridViewProps> = ({
                   {isSelected && <Check size={11} strokeWidth={2.8} />}
                 </button>
 
-                {(item.isSymlink || item.isReadOnly) && (
-                  <div className="grid-card-flags" aria-hidden="true">
-                    {item.isSymlink && <Link2 size={11} />}
-                    {item.isReadOnly && <Lock size={11} />}
-                  </div>
-                )}
+                <div className="grid-card-flags">
+                  <ItemFlags item={item} />
+                </div>
 
                 <GridThumbnail item={item} onLoadThumbnail={onLoadThumbnail} />
 
@@ -345,6 +320,7 @@ export const GridView: React.FC<GridViewProps> = ({
         <div className="view-state-banner is-error">
           <Lock size={15} />
           <span>{error}</span>
+          <SignInButton onSignIn={onSignIn} />
         </div>
       )}
 

@@ -1,6 +1,18 @@
 /** Sentinel path representing the root "This PC" bubble showing all system drives. */
 export const THIS_PC_PATH = '__THIS_PC__';
 
+/** Stands for the computers on the network. */
+export const NETWORK_PATH = '__NETWORK__';
+
+/** True for places that are not folders, so nothing can be created in or dropped on them. */
+export function isVirtualPath(targetPath: string): boolean {
+  return (
+    targetPath === THIS_PC_PATH ||
+    targetPath === NETWORK_PATH ||
+    /^\\\\[^\\/]+\\?$/.test(targetPath)
+  );
+}
+
 export type FsItemKind = 'drive' | 'folder' | 'file';
 
 export interface DriveMeta {
@@ -45,6 +57,8 @@ export interface DirectoryListing {
   breadcrumbs: BreadcrumbItem[];
   items: FsItem[];
   error?: string;
+  /** Signing in to the server may help. */
+  canSignIn?: boolean;
 }
 
 /** A folder to show in its own tab, optionally with one item focused. */
@@ -56,7 +70,7 @@ export interface LaunchTarget {
 }
 
 export type ViewMode = 'orbit' | 'details' | 'grid';
-export type SortField = 'name' | 'modified' | 'size' | 'type';
+export type SortField = 'name' | 'modified' | 'created' | 'size' | 'type';
 export type SortDirection = 'asc' | 'desc';
 
 export type KeybindAction =
@@ -132,6 +146,26 @@ export type ShiftEnterTarget = 'focused' | 'current';
 export type ScrollSensitivity = 'snappy' | 'balanced' | 'smooth';
 export type AnimationSpeed = 'normal' | 'fast' | 'reduced';
 
+/** Columns of the details view that can be switched on. */
+export const DETAILS_COLUMNS = [
+  'created',
+  'dimensions',
+  'length',
+  'dateTaken',
+  'title',
+  'authors',
+  'artists',
+  'album',
+  'tags',
+] as const;
+export type DetailsColumn = (typeof DETAILS_COLUMNS)[number];
+
+export interface FolderView {
+  viewMode: ViewMode;
+  sortBy: SortField;
+  sortDirection: SortDirection;
+}
+
 export interface AppSettings {
   version: number;
   selectedIdeId: string;
@@ -153,6 +187,12 @@ export interface AppSettings {
   showStatusBar: boolean;
   pinnedFolders: BreadcrumbItem[];
   recentFolders: BreadcrumbItem[];
+  /** Extra columns in the details view. */
+  detailsColumns: DetailsColumn[];
+  /** Remembers the view and sort order of each folder in `folderViews`. */
+  rememberFolderViews: boolean;
+  /** By path in lower case with forward slashes, in the order they were set. */
+  folderViews: Record<string, FolderView>;
 }
 
 export interface ActionResult {
@@ -268,6 +308,26 @@ export interface ArchiveEntry {
   isDirectory: boolean;
 }
 
+/** What was typed: a folder, a file, or (with neither) something Windows has opened itself. */
+export interface ResolvedPath extends ActionResult {
+  path?: string;
+  filePath?: string;
+}
+
+export type DriveCommand = 'eject' | 'format' | 'rename' | 'map' | 'disconnect';
+
+export interface RecycledItem {
+  originalPath: string;
+  trashedPath: string;
+  sizeBytes: number;
+  deletedMs: number;
+  isDirectory: boolean;
+}
+
+export interface RecycleBinListing extends ActionResult {
+  items: RecycledItem[];
+}
+
 export interface ArchiveListing extends ActionResult {
   entries: ArchiveEntry[];
 }
@@ -342,7 +402,8 @@ export interface KnownFolderEntry {
     | 'pictures'
     | 'music'
     | 'videos'
-    | 'trash';
+    | 'trash'
+    | 'network';
 }
 
 export interface FilePreviewData {
@@ -422,7 +483,7 @@ export interface BubbleApi {
   saveSettings: (settings: AppSettings) => Promise<AppSettings>;
   resetSettings: () => Promise<AppSettings>;
   minimizeWindow: () => Promise<void>;
-  resolvePathInput: (rawInput: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
+  resolvePathInput: (rawInput: string) => Promise<ResolvedPath>;
   getKnownFolders: () => Promise<KnownFolderEntry[]>;
   createFolder: (parentPath: string, name: string) => Promise<TransferResult>;
   createFile: (
@@ -473,6 +534,17 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  getItemDetails: (
+    paths: string[],
+    columns: DetailsColumn[]
+  ) => Promise<Array<Partial<Record<DetailsColumn, string>>>>;
+  listRecycleBin: () => Promise<RecycleBinListing>;
+  emptyRecycleBin: () => Promise<ActionResult>;
+  runDriveCommand: (command: DriveCommand, target: string, label?: string) => Promise<ActionResult>;
+  connectShare: (targetPath: string) => Promise<ActionResult>;
+  setCloudPinned: (paths: string[], pinned: boolean) => Promise<ActionResult>;
+  getThumbnail: (filePath: string, size: number) => Promise<string | null>;
+  getFileIcon: (filePath: string) => Promise<string | null>;
   cancelSearch: (searchId: number) => Promise<void>;
   listArchive: (zipPath: string) => Promise<ArchiveListing>;
   openArchiveEntry: (zipPath: string, entryPath: string) => Promise<ActionResult>;

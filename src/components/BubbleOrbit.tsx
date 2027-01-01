@@ -3,26 +3,20 @@ import {
   ArrowLeft,
   Check,
   Cpu,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileJson,
-  FileText,
   Folder,
-  HardDrive,
   Lock,
   Sparkles,
 } from 'lucide-react';
-import { THIS_PC_PATH, type AnimationSpeed, type FsItem } from '../../shared/types';
+import { THIS_PC_PATH, isVirtualPath, type AnimationSpeed, type FsItem } from '../../shared/types';
 import { computeOrbitSlots, getBubblePurpleTint } from '../utils/orbitLayout';
 import {
   formatBytes,
   formatDateShort,
   getDriveUsageRatio,
-  getFileIconCategory,
   getItemTypeLabel,
 } from '../utils/sortAndFilter';
+import { ItemIcon } from './ItemIcon';
+import { SignInButton } from './SignInButton';
 import { useDropTargets } from '../hooks/useDropTargets';
 import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 import { useOrbitRing } from '../hooks/useOrbitRing';
@@ -50,6 +44,8 @@ export interface BubbleOrbitProps {
   transitionToken: number;
   loading: boolean;
   error?: string;
+  /** Set when signing in to the server may help. */
+  onSignIn?: () => void;
   filterQuery: string;
   onSelectIndex?: (idx: number) => void;
   onItemClick?: (item: FsItem, index: number, e: React.MouseEvent) => void;
@@ -59,27 +55,6 @@ export interface BubbleOrbitProps {
   onContextMenuBackground?: (e: React.MouseEvent) => void;
   onDropItems?: DropHandler;
   onGoBack: () => void;
-}
-
-function renderItemIcon(item: FsItem, size: number) {
-  switch (getFileIconCategory(item)) {
-    case 'drive':
-      return <HardDrive size={size} strokeWidth={1.8} />;
-    case 'folder':
-      return <Folder size={size} strokeWidth={1.8} />;
-    case 'json':
-      return <FileJson size={size} strokeWidth={1.8} />;
-    case 'code':
-      return <FileCode2 size={size} strokeWidth={1.8} />;
-    case 'image':
-      return <FileImage size={size} strokeWidth={1.8} />;
-    case 'archive':
-      return <FileArchive size={size} strokeWidth={1.8} />;
-    case 'text':
-      return <FileText size={size} strokeWidth={1.8} />;
-    default:
-      return <File size={size} strokeWidth={1.8} />;
-  }
 }
 
 function getItemMetaText(item: FsItem): string {
@@ -130,6 +105,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   transitionToken,
   loading,
   error,
+  onSignIn,
   filterQuery,
   onSelectIndex,
   onItemClick,
@@ -201,8 +177,8 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   );
 
   const isThisPc = currentPath === THIS_PC_PATH;
-  const canDropOnParent = Boolean(parentPath && parentPath !== THIS_PC_PATH);
-  const canDropOnStage = !isThisPc;
+  const canDropOnParent = Boolean(parentPath && !isVirtualPath(parentPath));
+  const canDropOnStage = !isVirtualPath(currentPath);
   const speedClass = `speed-${animationSpeed}`;
   const transitionClass =
     animationSpeed === 'reduced' || transitionDirection === 'none'
@@ -454,7 +430,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
               >
                 {isFocused ? (
                   <div className="bubble-card-content">
-                    <div className="bubble-icon-wrap">{renderItemIcon(item, 22)}</div>
+                    <div className="bubble-icon-wrap"><ItemIcon item={item} size={22} /></div>
                     <div className="bubble-meta-col">
                       <div className="bubble-name-focused">{item.name}</div>
                       <div className="bubble-sub-focused">{getItemMetaText(item)}</div>
@@ -473,7 +449,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                 ) : (
                   <div className="bubble-node-content">
                     <div className="bubble-node-orb">
-                      {renderItemIcon(item, 19)}
+                      <ItemIcon item={item} size={19} />
                       {isSelected && (
                         <span className="bubble-select-badge is-orb" aria-hidden="true">
                           <Check size={10} strokeWidth={2.8} />
@@ -492,6 +468,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
           <div className="orbit-state-banner is-error">
             <Lock size={15} />
             <span>{error}</span>
+            <SignInButton onSignIn={onSignIn} />
           </div>
         )}
 

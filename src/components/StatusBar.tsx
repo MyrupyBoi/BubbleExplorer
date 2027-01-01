@@ -41,6 +41,7 @@ const VIEW_LABELS: Record<ViewMode, string> = {
 const SORT_LABELS: Record<SortField, string> = {
   name: 'Name',
   modified: 'Date',
+  created: 'Created',
   type: 'Type',
   size: 'Size',
 };

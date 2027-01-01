@@ -3,9 +3,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setCloudPinned } from '../electron/cloudFiles';
+import { runDriveCommand } from '../electron/driveService';
 import { createFile, trashItems, undoOperation } from '../electron/fsOperations';
-import { listDrives } from '../electron/fsService';
+import { listDirectory, listDrives } from '../electron/fsService';
+import { getItemDetails } from '../electron/itemDetails';
 import { callHelper, callIsolatedHelper, hasHelper } from '../electron/nativeHelper';
+import { listRecycleBin } from '../electron/recycleBin';
+import { NETWORK_PATH } from '../shared/types';
 
 // Only Windows builds have the helper. CI sets this so that a missing one fails instead of skipping.
 const required = process.env.BUBBLE_HELPER_REQUIRED === '1';
@@ -177,6 +182,49 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
       names: ['System.Image.Dimensions', 'System.ItemTypeText'],
     });
     expect(row['System.Image.Dimensions']).toMatch(/\d+.*x.*\d+/);
+  });
+
+  it('fills the extra columns of the details view', async () => {
+    const png = path.resolve(__dirname, '../build/icon.png');
+    const text = await write('a.txt');
+    const [image, other] = await getItemDetails([png, text], ['created', 'dimensions', 'length']);
+    expect(image.dimensions).toMatch(/\d+.*x.*\d+/);
+    expect(other).toEqual({});
+  });
+
+  it('lists what is in the Recycle Bin and restores it', async () => {
+    const file = await write('in the bin ü.txt', 'kept');
+    await trashItems([file]);
+    const listing = await listRecycleBin();
+    expect(listing.ok).toBe(true);
+    const found = listing.items.filter((item) => item.originalPath === file);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ sizeBytes: 4, isDirectory: false });
+    expect(Math.abs(Date.now() - found[0].deletedMs)).toBeLessThan(60_000);
+    expect((await undoOperation({ kind: 'trash', items: found })).ok).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe('kept');
+    expect((await listRecycleBin()).items.some((item) => item.originalPath === file)).toBe(false);
+  });
+
+  it('marks files as kept or only online, for folders with everything in them', async () => {
+    const inner = await write('cloud/inner/a.txt');
+    const cloud = path.join(dir, 'cloud');
+    const read = async (target: string): Promise<number> =>
+      (await callHelper<number[]>('attributes', { paths: [target] }))[0];
+    expect((await setCloudPinned([cloud], true)).ok).toBe(true);
+    for (const target of [cloud, inner]) expect((await read(target)) & 0x8_0000).not.toBe(0);
+    expect((await setCloudPinned([cloud], false)).ok).toBe(true);
+    for (const target of [cloud, inner]) expect((await read(target)) & 0x18_0000).toBe(0x10_0000);
+    expect(await fs.readFile(inner, 'utf8')).toBe('cloud/inner/a.txt');
+  });
+
+  it('lists the shares of a server and explains a server that is not there', async () => {
+    const shares = await listDirectory('\\\\localhost', { showHidden: false, foldersOnly: false });
+    expect(shares.error).toBeUndefined();
+    expect(shares.parentPath).toBe(NETWORK_PATH);
+    const missing = await runDriveCommand('eject', 'not a drive');
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toBeTruthy();
   });
 
   it('runs file operations through Windows itself', async () => {

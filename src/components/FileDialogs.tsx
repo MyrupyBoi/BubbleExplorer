@@ -385,23 +385,36 @@ export interface RenameModalProps {
   onClose: () => void;
 }
 
+/** NTFS allows 32 characters, FAT 11. An empty name is fine. */
+function validateDriveLabel(label: string): string | null {
+  if (label.trim().length > 32) return 'A drive name can have up to 32 characters.';
+  return /[*?/\\|.,;:+=[\]<>"]/.test(label)
+    ? 'A drive name can\'t contain * ? / \\ | . , ; : + = [ ] < > "'
+    : null;
+}
+
 export const RenameModal: React.FC<RenameModalProps> = ({ item, onSubmit, onClose }) => {
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [name, setName] = useState(item.name);
+  const isDrive = item.kind === 'drive';
+  const currentName = isDrive ? (item.driveMeta?.label ?? '') : item.name;
+  const [name, setName] = useState(currentName);
   const [hasEdited, setHasEdited] = useState(false);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
     input.focus();
-    const [start, end] = getStemRangeForName(item.name, item.kind === 'file');
+    const [start, end] = getStemRangeForName(currentName, item.kind === 'file');
     input.setSelectionRange(start, end);
-  }, [item.kind, item.name]);
+  }, [item.kind, currentName]);
 
-  const invalidReason = useMemo(() => validateEntryNameClient(name), [name]);
+  const invalidReason = useMemo(
+    () => (isDrive ? validateDriveLabel(name) : validateEntryNameClient(name)),
+    [isDrive, name]
+  );
   // Strict case-sensitive comparison allows case-only renames like foo.txt -> Foo.txt
-  const isUnchanged = name.trim() === item.name;
+  const isUnchanged = name.trim() === currentName;
   const visibleError = invalidReason ?? (hasEdited && isUnchanged ? 'Name is unchanged.' : null);
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -423,7 +436,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({ item, onSubmit, onClos
             <Pencil size={17} />
           </span>
           <div>
-            <h2 id={titleId}>Rename {item.kind === 'folder' ? 'Folder' : 'Item'}</h2>
+            <h2 id={titleId}>Rename {isDrive ? 'Drive' : item.kind === 'folder' ? 'Folder' : 'Item'}</h2>
             <p className="modal-subtitle dialog-path-subtitle" data-tooltip={item.name}>
               Current: {item.name}
             </p>

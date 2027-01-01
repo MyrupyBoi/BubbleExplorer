@@ -14,8 +14,14 @@ export type KnownPathName =
   | 'music'
   | 'videos';
 
+interface ElectronImageLike {
+  isEmpty: () => boolean;
+  toDataURL: () => string;
+}
+
 interface ElectronAppLike {
   getPath: (name: string) => string;
+  getFileIcon: (targetPath: string, options: { size: 'large' }) => Promise<ElectronImageLike>;
 }
 
 interface ElectronShellLike {
@@ -37,6 +43,12 @@ interface ElectronMainModule {
   app?: ElectronAppLike;
   shell?: ElectronShellLike;
   clipboard?: ElectronClipboardLike;
+  nativeImage?: {
+    createThumbnailFromPath: (
+      targetPath: string,
+      size: { width: number; height: number }
+    ) => Promise<ElectronImageLike>;
+  };
 }
 
 const KNOWN_SUBFOLDERS: Record<Exclude<KnownPathName, 'home'>, string> = {
@@ -71,6 +83,21 @@ function getElectronMain(): ElectronMainModule | null {
     // Not running inside Electron main process
   }
   return null;
+}
+
+const toDataUrl = (image: ElectronImageLike | undefined): string | null =>
+  image && !image.isEmpty() ? image.toDataURL() : null;
+
+/** Only Windows is asked, which caches thumbnails and knows many formats. */
+export async function createThumbnail(filePath: string, size: number): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  const images = getElectronMain()?.nativeImage;
+  return toDataUrl(await images?.createThumbnailFromPath(filePath, { width: size, height: size }));
+}
+
+export async function readFileIcon(filePath: string): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  return toDataUrl(await getElectronMain()?.app?.getFileIcon(filePath, { size: 'large' }));
 }
 
 /** Returns true when executing inside the Electron main process. */
@@ -350,6 +377,20 @@ export async function trashItem(targetPath: string): Promise<string | null> {
   throw new Error(outcome.error ?? 'There is no Recycle Bin for this location.');
 }
 
+/** Notes the original location next to the item, like other Linux programs do. */
+async function noteTrashedItem(originalPath: string, trashedPath: string): Promise<void> {
+  const filesDir = path.dirname(trashedPath);
+  if (path.basename(filesDir) !== 'files') return;
+  const infoDir = path.join(filesDir, '..', 'info');
+  const now = new Date();
+  const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString();
+  await fsp.mkdir(infoDir, { recursive: true });
+  await fsp.writeFile(
+    path.join(infoDir, `${path.basename(trashedPath)}.trashinfo`),
+    `[Trash Info]\nPath=${encodeURI(originalPath)}\nDeletionDate=${localTime.slice(0, 19)}\n`
+  );
+}
+
 async function trashWithoutHelper(resolved: string): Promise<string | null> {
   const electron = getElectronMain();
   if (electron?.shell && typeof electron.shell.trashItem === 'function') {
@@ -376,6 +417,7 @@ async function trashWithoutHelper(resolved: string): Promise<string | null> {
         throw err;
       }
     }
+    await noteTrashedItem(resolved, destination).catch(() => {});
     return destination;
   };
 

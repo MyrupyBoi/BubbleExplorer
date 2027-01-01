@@ -4,9 +4,12 @@ import { createReadStream, existsSync, statSync, watch as fsWatch, type FSWatche
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ARCHIVE_EXTENSION,
+  NETWORK_PATH,
   THIS_PC_PATH,
+  isVirtualPath,
   type ActionResult,
   type BreadcrumbItem,
   type DirectoryListing,
@@ -16,9 +19,17 @@ import {
   type KnownFolderEntry,
   type ListDirectoryOptions,
   type OpenFileResult,
+  type ResolvedPath,
 } from '../shared/types';
-import { isHiddenPath, readItems } from './directoryReader';
+import { isHiddenPath, isOnlineOnly, readItems } from './directoryReader';
 import { callHelper, hasHelper } from './nativeHelper';
+import {
+  getNetworkBreadcrumbs,
+  getServerRoot,
+  getShareLocation,
+  listComputers,
+  listShares,
+} from './networkService';
 import {
   getKnownPath,
   openInFileExplorer,
@@ -116,8 +127,14 @@ const DRIVE_TYPE_LABELS: Record<HelperDrive['type'], string> = {
   unknown: 'Drive',
 };
 
+/** Drives that can be unplugged, such as `E:\\`, or null before the first look. */
+let ejectableRoots: Set<string> | null = null;
+
 async function queryDrivesViaHelper(): Promise<FsItem[]> {
   const drives = await callHelper<HelperDrive[]>('drives', {}, { timeoutMs: 4000 });
+  ejectableRoots = new Set(
+    drives.filter((drive) => drive.external || drive.type === 'optical').map((drive) => drive.root)
+  );
   return (
     drives
       // Empty card readers and disc drives are left out, like in File Explorer. A network drive that
@@ -292,6 +309,7 @@ export function buildBreadcrumbs(resolvedPath: string): BreadcrumbItem[] {
   const crumbs: BreadcrumbItem[] = [{ label: 'This PC', path: THIS_PC_PATH }];
   if (!resolvedPath || resolvedPath === THIS_PC_PATH) return crumbs;
 
+  if (getShareLocation(resolvedPath)) return getNetworkBreadcrumbs(resolvedPath);
   const parsed = path.parse(resolvedPath);
   const root = parsed.root;
   if (!root) return crumbs;
@@ -336,6 +354,23 @@ function extractCreatedMs(stat: { birthtimeMs: number; ctimeMs: number }): numbe
   return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs;
 }
 
+/** Lists the computers on the network, or the shared folders of one of them. */
+async function listNetworkPlace(server: string | null): Promise<DirectoryListing> {
+  const place = {
+    path: server ?? NETWORK_PATH,
+    displayName: server ? server.slice(2) : 'Network',
+    parentPath: server ? NETWORK_PATH : THIS_PC_PATH,
+    breadcrumbs: getNetworkBreadcrumbs(server ?? NETWORK_PATH),
+  };
+  try {
+    const items = await (server ? listShares(server) : listComputers());
+    return { ...place, items: items.sort((a, b) => nameCollator.compare(a.name, b.name)) };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    return { ...place, items: [], error, ...(server && hasHelper() ? { canSignIn: true } : {}) };
+  }
+}
+
 export async function listDirectory(
   targetPath: string,
   options: ListDirectoryOptions
@@ -351,9 +386,13 @@ export async function listDirectory(
     };
   }
 
+  const server = getServerRoot(targetPath);
+  if (server || targetPath === NETWORK_PATH) return listNetworkPlace(server);
+
   const resolved = path.resolve(targetPath);
   const atRoot = isDriveRoot(resolved);
-  const parentPath = atRoot ? THIS_PC_PATH : path.dirname(resolved);
+  const share = getShareLocation(resolved);
+  const parentPath = !atRoot ? path.dirname(resolved) : share ? share.server : THIS_PC_PATH;
   const displayName = atRoot ? resolved.replace(/\\+$/, '') || resolved : path.basename(resolved);
   const breadcrumbs = buildBreadcrumbs(resolved);
 
@@ -381,6 +420,7 @@ export async function listDirectory(
       breadcrumbs,
       items: [],
       error: getFriendlyFsError(err),
+      ...(share && hasHelper() ? { canSignIn: true } : {}),
     };
   }
 }
@@ -439,9 +479,10 @@ function stripSurroundingQuotes(input: string): string {
   return trimmed;
 }
 
-export async function resolvePathInput(
-  rawInput: string
-): Promise<{ ok: boolean; path?: string; error?: string }> {
+/** Places that only File Explorer and Settings can show. */
+const WINDOWS_LOCATION = /^(shell:|ms-settings:|::\{|control panel$)/i;
+
+export async function resolvePathInput(rawInput: string): Promise<ResolvedPath> {
   const cleaned = stripSurroundingQuotes(rawInput ?? '');
   if (!cleaned) {
     return { ok: false, error: 'Please enter a folder path.' };
@@ -451,6 +492,16 @@ export async function resolvePathInput(
   if (lower === 'this pc' || lower === THIS_PC_PATH.toLowerCase()) {
     return { ok: true, path: THIS_PC_PATH };
   }
+  if (lower === 'network' || lower === NETWORK_PATH.toLowerCase()) {
+    return { ok: true, path: NETWORK_PATH };
+  }
+  if (WINDOWS_LOCATION.test(cleaned)) {
+    if (process.platform !== 'win32') return { ok: false, error: 'This location needs Windows.' };
+    const location = lower === 'control panel' ? 'shell:ControlPanelFolder' : cleaned;
+    return spawnDetachedQuiet('explorer.exe', [location]);
+  }
+  const server = getServerRoot(cleaned);
+  if (server) return { ok: true, path: server };
 
   let expanded = expandEnvVars(cleaned);
   if (expanded === '~') {
@@ -461,17 +512,25 @@ export async function resolvePathInput(
     expanded = path.join(os.homedir(), expanded.slice(2).replace(/\\/g, path.sep));
   }
 
+  if (/^file:\/\//i.test(expanded)) {
+    try {
+      expanded = fileURLToPath(expanded);
+    } catch {
+      return { ok: false, error: `This is not a valid file address: ${cleaned}` };
+    }
+  }
+
   const resolved = path.resolve(expanded);
   try {
     const stat = await fs.stat(resolved);
-    if (!stat.isDirectory()) {
-      return { ok: false, error: 'That path points to a file, not a folder.' };
-    }
+    if (!stat.isDirectory()) return { ok: true, filePath: resolved };
     return { ok: true, path: resolved };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    // Opening it shows the reason, with a way to sign in.
+    if (getShareLocation(resolved)) return { ok: true, path: resolved };
     if (code === 'ENOENT') {
-      return { ok: false, error: `Folder not found: ${cleaned}` };
+      return { ok: false, error: `Not found: ${cleaned}` };
     }
     return { ok: false, error: getFriendlyFsError(err) };
   }
@@ -498,6 +557,10 @@ export async function getKnownFolders(): Promise<KnownFolderEntry[]> {
     } catch {
       // Skip inaccessible known folder
     }
+  }
+
+  if (process.platform === 'win32') {
+    entries.push({ id: 'network', label: 'Network', path: NETWORK_PATH, icon: 'network' });
   }
 
   entries.push({
@@ -592,6 +655,14 @@ export async function readFilePreview(
     } catch (err) {
       return { ok: false, kind: 'error', error: getFriendlyFsError(err) };
     }
+  }
+
+  if (await isOnlineOnly(resolved)) {
+    return {
+      ok: false,
+      kind: 'error',
+      error: 'This file is only online. Open it to download it.',
+    };
   }
 
   const ext = path.extname(resolved).slice(1).toLowerCase();
@@ -889,23 +960,36 @@ export class DirectoryWatcher {
   private activePath: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly debounceMs: number;
+  private readonly pollMs: number;
 
-  constructor(debounceMs = 250) {
+  constructor(debounceMs = 250, pollMs = 3000) {
     this.debounceMs = debounceMs;
+    this.pollMs = pollMs;
   }
 
   get watchedPath(): string | null {
     return this.activePath;
   }
 
-  watch(dirPath: string, onChange: (changedPath: string) => void): void {
+  watch(dirPath: string, onChange: (changedPath: string) => void, isEjectable?: boolean): void {
     this.dispose();
 
-    if (!dirPath || dirPath === THIS_PC_PATH || dirPath === RECYCLE_BIN_PATH) {
+    if (!dirPath || isVirtualPath(dirPath) || dirPath === RECYCLE_BIN_PATH) {
       return;
     }
 
     const resolved = path.resolve(dirPath);
+    const root = path.parse(resolved).root.toUpperCase();
+    if (isEjectable ?? ejectableRoots?.has(root)) {
+      this.activePath = resolved;
+      void this.poll(resolved, onChange);
+      return;
+    }
+    if (ejectableRoots === null && hasHelper()) {
+      void listDrives().then(() => {
+        if (this.activePath === resolved && ejectableRoots?.has(root)) this.watch(dirPath, onChange);
+      });
+    }
     try {
       if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
         return;
@@ -929,6 +1013,31 @@ export class DirectoryWatcher {
     } catch {
       this.dispose();
     }
+  }
+
+  /**
+   * Compares the folder's contents now and then. A real watcher keeps the folder open, and Windows
+   * would then refuse to eject the drive.
+   */
+  private async poll(dirPath: string, onChange: (changedPath: string) => void): Promise<void> {
+    const look = async (): Promise<string> => {
+      const items = await readItems(dirPath).catch(() => null);
+      return JSON.stringify(items?.map((item) => [item.name, item.sizeBytes, item.modifiedMs]) ?? null);
+    };
+    let known = await look();
+    const next = (): void => {
+      if (this.activePath !== dirPath) return;
+      this.timer = setTimeout(() => {
+        void look().then((current) => {
+          if (this.activePath !== dirPath) return;
+          if (current !== known) onChange(dirPath);
+          known = current;
+          next();
+        });
+      }, this.pollMs);
+      this.timer.unref();
+    };
+    next();
   }
 
   dispose(): void {

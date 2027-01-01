@@ -623,6 +623,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <label className="setting-row is-toggle">
                   <div>
+                    <div className="setting-title">Remember each folder's view</div>
+                    <div className="setting-desc">
+                      Changing the view or sort order then applies to the current folder only.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.rememberFolderViews}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, rememberFolderViews: e.target.checked })
+                    }
+                    {...tooltipProps("Remember each folder's view", undefined, 'Folders without a view of their own use the one above', 'left')}
+                  />
+                </label>
+
+                <label className="setting-row is-toggle">
+                  <div>
                     <div className="setting-title">Show Quick Access rail</div>
                     <div className="setting-desc">
                       Display system locations, pinned folders, and recent paths along the left edge.

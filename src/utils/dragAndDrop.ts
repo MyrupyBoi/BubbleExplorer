@@ -1,5 +1,5 @@
 import type { FsItem } from '../../shared/types';
-import { THIS_PC_PATH } from '../../shared/types';
+import { isVirtualPath } from '../../shared/types';
 import { bubbleApi, isElectronRenderer } from './bubbleApi';
 import {
   BUBBLE_DRAG_MIME,
@@ -89,7 +89,7 @@ const allowsMove = (effectAllowed: string): boolean =>
  */
 export function acceptDrag(destPath: string, e: React.DragEvent): boolean {
   const types = Array.from(e.dataTransfer.types);
-  if (destPath === THIS_PC_PATH) return false;
+  if (isVirtualPath(destPath)) return false;
   if (!types.includes(BUBBLE_DRAG_MIME) && !types.includes('Files')) return false;
   const own = getActiveInternalDragPaths();
   if (own.length > 0 && !canDropPathsOnTarget(own, destPath)) {
@@ -106,7 +106,7 @@ export function acceptDrag(destPath: string, e: React.DragEvent): boolean {
 
 /** Reads what was dropped. `null` if there is nothing to do. */
 export function readDrop(destPath: string, e: React.DragEvent): DropRequest | null {
-  if (destPath === THIS_PC_PATH) return null;
+  if (isVirtualPath(destPath)) return null;
   const own = [...getActiveInternalDragPaths()];
   const files = Array.from(e.dataTransfer.files);
   let paths = parseDragPathsPayload(e.dataTransfer.getData(BUBBLE_DRAG_MIME)) ?? [];

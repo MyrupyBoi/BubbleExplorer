@@ -676,6 +676,51 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.wait_for_timeout(350)
         assert not (sandbox_root / "verify-note.md").exists()
 
+        # 13. Recycle Bin view: restore brings the file back
+        page.keyboard.press("Control+b")
+        page.wait_for_timeout(150)
+        if page.locator(".qa-item.is-trash").count() == 0:
+            page.keyboard.press("Control+b")
+        page.locator(".qa-item.is-trash").click()
+        bin_dialog = page.locator(".recycle-dialog")
+        row = bin_dialog.locator(".recycle-row", has_text="verify-note.md").first
+        row.wait_for(state="visible", timeout=3000)
+        maybe_shot(page, shots_dir, "13_recycle_bin.png")
+        row.locator("input").check()
+        bin_dialog.locator("button", has_text="Restore 1").click()
+        row.wait_for(state="detached", timeout=3000)
+        assert (sandbox_root / "verify-note.md").exists()
+        page.keyboard.press("Escape")
+        bin_dialog.wait_for(state="detached", timeout=3000)
+
+        # 14. Extra columns, and a view that is remembered for one folder only
+        page.set_viewport_size({"width": 1280, "height": 820})
+        page.keyboard.press("Control+2")
+        page.locator(".details-thead").click(button="right", position={"x": 200, "y": 12})
+        page.locator(".context-menu [role^='menuitem']", has_text="Date Created").click()
+        header = page.locator(".details-thead th", has_text="Date Created")
+        header.wait_for(state="visible", timeout=3000)
+        assert page.locator(".details-row td.details-col-extra").first.inner_text().strip() not in ("", "—")
+        maybe_shot(page, shots_dir, "14_details_columns.png")
+        page.evaluate(
+            """async () => {
+              const call = (name, args) => fetch('/__bubble_dev_api/' + name, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+              }).then((r) => r.json());
+              const settings = await call('getSettings', []);
+              await call('saveSettings', [{ ...settings, rememberFolderViews: true, defaultViewMode: 'orbit' }]);
+            }"""
+        )
+        page.reload()
+        page.locator(".orbit-bubble.is-focused").first.wait_for(state="visible", timeout=5000)
+        navigate_via_address_bar(page, str(sandbox_root))
+        page.keyboard.press("Control+2")
+        page.locator(".details-table").wait_for(state="visible", timeout=3000)
+        page.keyboard.press("Backspace")
+        page.locator(".orbit-stage").wait_for(state="visible", timeout=3000)
+        navigate_via_address_bar(page, str(sandbox_root))
+        page.locator(".details-table").wait_for(state="visible", timeout=3000)
+
         browser.close()
 
     assert not page_errors, f"Uncaught page errors: {page_errors}"

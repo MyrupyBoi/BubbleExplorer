@@ -109,6 +109,7 @@ export interface TitleBarProps {
 const SORT_OPTIONS: Array<{ field: SortField; label: string; shortLabel: string; detail: string }> = [
   { field: 'name', label: 'Name', shortLabel: 'Name', detail: 'Sort alphabetically with natural numbering' },
   { field: 'modified', label: 'Date Modified', shortLabel: 'Date', detail: 'Sort by last modified timestamp' },
+  { field: 'created', label: 'Date Created', shortLabel: 'Created', detail: 'Sort by the date each item was created' },
   { field: 'type', label: 'Type', shortLabel: 'Type', detail: 'Sort by file kind and extension' },
   { field: 'size', label: 'Size', shortLabel: 'Size', detail: 'Sort files by byte size and drives by capacity' },
 ];

@@ -11,6 +11,8 @@ import type {
   SearchQueryOptions,
   ShellVerb,
   UndoRecord,
+  DetailsColumn,
+  DriveCommand,
 } from '../../shared/types';
 
 /** Methods that push events instead of answering a request. They do nothing in a browser. */
@@ -187,6 +189,14 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  getItemDetails: (paths: string[], columns: DetailsColumn[]) => invoke('getItemDetails', paths, columns),
+  listRecycleBin: () => invoke('listRecycleBin'),
+  emptyRecycleBin: () => invoke('emptyRecycleBin'),
+  runDriveCommand: (command: DriveCommand, target: string, label?: string) => invoke('runDriveCommand', command, target, label),
+  connectShare: (targetPath: string) => invoke('connectShare', targetPath),
+  setCloudPinned: (paths: string[], pinned: boolean) => invoke('setCloudPinned', paths, pinned),
+  getThumbnail: (filePath: string, size: number) => invoke('getThumbnail', filePath, size),
+  getFileIcon: (filePath: string) => invoke('getFileIcon', filePath),
   cancelSearch: (searchId: number) => invoke('cancelSearch', searchId),
   listArchive: (zipPath: string) => invoke('listArchive', zipPath),
   openArchiveEntry: (zipPath: string, entryPath: string) => invoke('openArchiveEntry', zipPath, entryPath),

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { THIS_PC_PATH } from '../shared/types';
+import { NETWORK_PATH, THIS_PC_PATH } from '../shared/types';
 import {
   DirectoryWatcher,
   RECYCLE_BIN_PATH,
@@ -112,8 +113,14 @@ describe('fsService', () => {
     const filePath = path.join(tempDir, 'single.txt');
     await fs.writeFile(filePath, 'hi');
     const fileRes = await resolvePathInput(filePath);
-    expect(fileRes.ok).toBe(false);
-    expect(fileRes.error).toMatch(/file/i);
+    expect(fileRes).toEqual({ ok: true, filePath });
+    expect(await resolvePathInput(pathToFileURL(filePath).href)).toEqual({ ok: true, filePath });
+    expect((await resolvePathInput(path.join(tempDir, 'missing'))).ok).toBe(false);
+    expect(await resolvePathInput('\\\\server\\')).toEqual({ ok: true, path: '\\\\server' });
+    expect(await resolvePathInput('network')).toEqual({ ok: true, path: NETWORK_PATH });
+    if (process.platform !== 'win32') {
+      expect((await resolvePathInput('ms-settings:display')).ok).toBe(false);
+    }
 
     const missingRes = await resolvePathInput(path.join(tempDir, 'does-not-exist'));
     expect(missingRes.ok).toBe(false);
@@ -369,5 +376,23 @@ describe('fsService', () => {
     await fs.writeFile(path.join(dirB, 'after-dispose.txt'), 'x');
     await wait(120);
     expect(events).toEqual([]);
+  });
+
+  it('watches drives that can be ejected without keeping the folder open', async () => {
+    const dir = path.join(tempDir, 'usb');
+    await fs.mkdir(dir);
+    const events: string[] = [];
+    const watcher = new DirectoryWatcher(10, 20);
+    watcher.watch(dir, (p) => events.push(p), true);
+    expect(watcher.watchedPath).toBe(dir);
+    await wait(80);
+    expect(events).toEqual([]);
+    await fs.writeFile(path.join(dir, 'new.txt'), 'x');
+    await wait(120);
+    expect(events).toEqual([dir]);
+    watcher.dispose();
+    await fs.writeFile(path.join(dir, 'later.txt'), 'x');
+    await wait(80);
+    expect(events).toEqual([dir]);
   });
 });

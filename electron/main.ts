@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   app,
@@ -24,6 +25,8 @@ import {
   type SearchQueryOptions,
   type ShellVerb,
   type UndoRecord,
+  type DetailsColumn,
+  type DriveCommand,
 } from '../shared/types';
 import {
   cleanArchiveCopies,
@@ -76,10 +79,16 @@ import {
   resolveLaunchTarget,
 } from './launchArgs';
 import { callIsolatedHelper, hasHelper } from './nativeHelper';
+import { connectShare } from './networkService';
 import { getUserDataPath, writeClipboardText } from './platformShell';
+import { emptyRecycleBin, listRecycleBin } from './recycleBin';
 import { disposeStaleBackups } from './replacedBackups';
 import { searchDirectory } from './searchService';
 import { createShortcuts, runShellVerb, showShellMenu } from './shellService';
+import { getItemDetails } from './itemDetails';
+import { getFileIcon, getThumbnail } from './thumbnails';
+import { setCloudPinned } from './cloudFiles';
+import { runDriveCommand } from './driveService';
 import {
   createDefaultSettings,
   loadSettings,
@@ -176,6 +185,21 @@ function hwndOf(entry: ExplorerWindow | undefined): number {
   return handle.length >= 8 ? Number(handle.readBigInt64LE()) : handle.readInt32LE();
 }
 
+let driveTimer: NodeJS.Timeout | undefined;
+
+/** Windows reports every new or removed drive several times, so this waits for a quiet moment. */
+function announceDriveChange(): void {
+  clearTimeout(driveTimer);
+  driveTimer = setTimeout(() => {
+    for (const { win, watcher } of windows.values()) {
+      if (win.isDestroyed()) continue;
+      win.webContents.send('fs:changed', THIS_PC_PATH);
+      const shown = watcher.watchedPath;
+      if (shown && !existsSync(path.parse(shown).root)) win.webContents.send('fs:changed', shown);
+    }
+  }, 700);
+}
+
 function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
   const anchor = lastFocusedId === null ? undefined : windows.get(lastFocusedId)?.win;
   const [x, y] = anchor && !anchor.isMaximized() ? anchor.getPosition() : [];
@@ -233,6 +257,10 @@ function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
       isAsking = false;
     });
   });
+  if (process.platform === 'win32') {
+    const WM_DEVICECHANGE = 0x219;
+    win.hookWindowMessage(WM_DEVICECHANGE, announceDriveChange);
+  }
   win.on('closed', () => {
     showingJobs.delete(id);
     entry.watcher.dispose();
@@ -473,6 +501,35 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('fs:cancelSearch', (event, searchId: number) =>
     searches.get(`${event.sender.id}:${searchId}`)?.abort()
+  );
+
+  ipcMain.handle('fs:icon', (_event, filePath: string) => getFileIcon(filePath));
+
+  ipcMain.handle('fs:thumbnail', (_event, filePath: string, size: number) =>
+    getThumbnail(filePath, size)
+  );
+
+  ipcMain.handle('fs:cloudPinned', (_event, paths: string[], pinned: boolean) =>
+    setCloudPinned(paths, pinned)
+  );
+
+  ipcMain.handle('network:connect', (event, targetPath: string) =>
+    connectShare(targetPath, hwndOf(windowFor(event)))
+  );
+
+  ipcMain.handle('drive:command', async (event, command: DriveCommand, target: string, label?: string) => {
+    const hwnd = hwndOf(windowFor(event));
+    const result = await runDriveCommand(command, target, { label, hwnd });
+    if (result.ok) announceDriveChange();
+    return result;
+  });
+
+  ipcMain.handle('recycleBin:empty', (event) => emptyRecycleBin(hwndOf(windowFor(event))));
+
+  ipcMain.handle('recycleBin:list', () => listRecycleBin());
+
+  ipcMain.handle('fs:details', (_event, paths: string[], columns: DetailsColumn[]) =>
+    getItemDetails(paths, columns)
   );
 
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);

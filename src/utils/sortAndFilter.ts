@@ -1,4 +1,4 @@
-import { THIS_PC_PATH, type FsItem, type SortDirection, type SortField } from '../../shared/types';
+import { isVirtualPath, type FsItem, type SortDirection, type SortField } from '../../shared/types';
 
 /** Custom MIME type used for internal drag-and-drop between views, tabs, and Quick Access. */
 export const BUBBLE_DRAG_MIME = 'application/x-bubble-paths';
@@ -165,6 +165,10 @@ export function getFileIconCategory(item: FsItem): FileIconCategory {
   return 'file';
 }
 
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+}
+
 /** Formats a byte count into a compact human-readable label (e.g. "1.5 MB"). */
 export function formatBytes(bytes?: number): string {
   if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '';
@@ -284,6 +288,9 @@ export function sortFsItems(
         result = modCmp ?? 0;
         break;
       }
+      case 'created':
+        result = compareOptionalNumberMissingLast(a.createdMs, b.createdMs, dir) ?? 0;
+        break;
       case 'size':
         if (a.kind === 'folder') {
           result = naturalCollator.compare(a.name, b.name) * dir;
@@ -401,7 +408,7 @@ export function canDropPathsOnTarget(
   sourcePaths: readonly string[],
   destFolderPath: string
 ): boolean {
-  if (!destFolderPath || destFolderPath === THIS_PC_PATH || sourcePaths.length === 0) {
+  if (!destFolderPath || isVirtualPath(destFolderPath) || sourcePaths.length === 0) {
     return false;
   }
   return !sourcePaths.some((src) => isPathSelfOrDescendant(destFolderPath, src));

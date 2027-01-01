@@ -136,6 +136,15 @@ export async function addDetails(item: FsItem): Promise<void> {
   if (stat) applyStat(item, stat);
 }
 
+/** True if reading the file would download it. */
+export async function isOnlineOnly(targetPath: string): Promise<boolean> {
+  if (!hasHelper()) return false;
+  const found = await callHelper<Array<number | null>>('attributes', { paths: [targetPath] }).catch(
+    () => null
+  );
+  return getCloudStatus(found?.[0] ?? 0, 0) === 'online';
+}
+
 export async function isHiddenPath(targetPath: string): Promise<boolean> {
   if (looksHidden(path.basename(targetPath))) return true;
   if (hasHelper()) {

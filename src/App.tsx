@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AppWindow,
   Archive,
+  Check,
   Clipboard,
   ClipboardPaste,
+  Cloud,
   Code2,
+  Columns3,
   Copy,
   CopyPlus,
   Ellipsis,
@@ -16,10 +19,12 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSearch,
+  HardDrive,
   Info,
   LayoutGrid,
   Link2,
   List,
+  Network,
   Orbit,
   Pencil,
   Pin,
@@ -31,12 +36,16 @@ import {
   Shield,
   Terminal,
   Trash2,
+  Unplug,
   X,
 } from 'lucide-react';
 import {
   type ClipboardFiles,
   ARCHIVE_EXTENSION,
+  DETAILS_COLUMNS,
+  NETWORK_PATH,
   THIS_PC_PATH,
+  isVirtualPath,
   type AppSettings,
   type BreadcrumbItem,
   type ConflictPolicy,
@@ -52,6 +61,8 @@ import {
   type KnownFolderEntry,
   type LaunchTarget,
   type ShellVerb,
+  type DetailsColumn,
+  type DriveCommand,
   type SortField,
   type UndoRecord,
   type ViewMode,
@@ -61,16 +72,17 @@ import { bubbleApi } from './utils/bubbleApi';
 import type { DropRequest } from './utils/dragAndDrop';
 import { isWindowsApp } from './utils/platform';
 import { listenForLaunchTargets } from './utils/launchTargets';
-import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
+import { getNormalizedExt, pluralize, sumSelectedBytes } from './utils/sortAndFilter';
 import { useDeepSearch } from './hooks/useDeepSearch';
 import { useDirectory } from './hooks/useDirectory';
+import { getFolderView, withFolderView } from './utils/folderViews';
 import { useExplorerTabs } from './hooks/useExplorerTabs';
 import { useKeybinds } from './hooks/useKeybinds';
 import { TooltipProvider } from './components/Tooltip';
 import { TitleBar, type ExplorerTabSummary } from './components/TitleBar';
 import { QuickAccessRail } from './components/QuickAccessRail';
 import { BubbleOrbit } from './components/BubbleOrbit';
-import { DetailsView } from './components/DetailsView';
+import { DETAILS_COLUMN_LABELS, DetailsView } from './components/DetailsView';
 import { GridView } from './components/GridView';
 import { ArchiveModal } from './components/ArchiveModal';
 import { JobsPanel } from './components/JobsPanel';
@@ -85,6 +97,7 @@ import {
   CreateEntryModal,
   RenameModal,
 } from './components/FileDialogs';
+import { RecycleBinModal } from './components/RecycleBinModal';
 import { PropertiesModal } from './components/PropertiesModal';
 import { SearchResultsOverlay } from './components/SearchResultsOverlay';
 import { SettingsModal } from './components/SettingsModal';
@@ -94,6 +107,7 @@ import { Toast, type ToastMessage } from './components/Toast';
 const PRINTABLE_EXTS = new Set(
   'txt log pdf rtf doc docx xls xlsx ppt pptx jpg jpeg png bmp gif tif tiff htm html'.split(' ')
 );
+const canRenameDrive = (drive: FsItem): boolean => isWindowsApp && !drive.driveMeta?.isNetwork;
 const PROGRAM_EXTS = new Set('exe msi bat cmd'.split(' '));
 
 const MAX_RECENT_FOLDERS = 8;
@@ -121,6 +135,9 @@ const FALLBACK_SETTINGS: AppSettings = {
   showStatusBar: true,
   pinnedFolders: [],
   recentFolders: [],
+  detailsColumns: [],
+  rememberFolderViews: false,
+  folderViews: {},
 };
 
 interface UndoEntry {
@@ -172,10 +189,6 @@ function getParentDirectoryPath(targetPath: string): string {
 function firstKey(bindings: string[] | undefined): string | undefined {
   if (!bindings || bindings.length === 0) return undefined;
   return formatBindingForDisplay(bindings[0]);
-}
-
-function pluralize(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 export interface AppProps {
@@ -310,7 +323,6 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   );
 
   const explorerTabs = useExplorerTabs(settings.defaultViewMode, launchTargets);
-  const viewMode = explorerTabs.activeViewMode;
 
   const pushUndo = useCallback((label: string, record: UndoRecord | undefined) => {
     if (!record) return;
@@ -319,7 +331,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
 
   const syncRecentFolders = useCallback(
     (listing: DirectoryListing) => {
-      if (listing.error || listing.path === THIS_PC_PATH) return;
+      if (listing.error || listing.path === THIS_PC_PATH || listing.path === NETWORK_PATH) return;
       const cur = settingsRef.current;
       const key = normalizePathKey(listing.path);
       if (cur.recentFolders[0] && normalizePathKey(cur.recentFolders[0].path) === key) {
@@ -346,11 +358,26 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const directory = useDirectory({
     foldersOnly: settings.foldersOnly,
     showHidden: settings.showHidden,
-    sortBy: settings.sortBy,
-    sortDirection: settings.sortDirection,
+    getSort: (folderPath) => getFolderView(settings, folderPath, explorerTabs.activeViewMode),
     initialTarget: launchTargets[launchTargets.length - 1],
     onListingLoaded,
   });
+
+  const folderView = getFolderView(settings, directory.currentPath, explorerTabs.activeViewMode);
+  const { viewMode } = folderView;
+
+  const handleChangeViewMode = (mode: ViewMode): void => {
+    if (!settings.rememberFolderViews) {
+      explorerTabs.setActiveTabViewMode(mode);
+      return;
+    }
+    void handleUpdateSettings(
+      withFolderView(settings, directory.currentPath, { ...folderView, viewMode: mode })
+    );
+  };
+  const handleChangeViewModeRef = useRef(handleChangeViewMode);
+  handleChangeViewModeRef.current = handleChangeViewMode;
+  const changeViewMode = useCallback((mode: ViewMode) => handleChangeViewModeRef.current(mode), []);
 
   // Keep active tab title aligned whenever directory listing updates
   const syncActiveTabMetaRef = useRef(explorerTabs.syncActiveTabMeta);
@@ -451,8 +478,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       return cache.get(filePath) ?? null;
     }
     try {
-      const data = await bubbleApi.readFilePreview(filePath);
-      const url = data.ok && data.kind === 'image' && data.dataUrl ? data.dataUrl : null;
+      let url = isWindowsApp ? await bubbleApi.getThumbnail(filePath, 256) : null;
+      if (!url && /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(filePath)) {
+        const data = await bubbleApi.readFilePreview(filePath);
+        url = (data.ok && data.kind === 'image' && data.dataUrl) || null;
+      }
       if (cache.size >= MAX_THUMB_CACHE) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey !== undefined) cache.delete(oldestKey);
@@ -803,14 +833,45 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [showToast]
   );
 
-  const handleOpenRecycleBin = useCallback(async () => {
+  const [isRecycleBinOpen, setIsRecycleBinOpen] = useState(false);
+
+  const handleOpenRecycleBinInWindows = useCallback(async () => {
+    setIsRecycleBinOpen(false);
     const res = await bubbleApi.openRecycleBin();
-    if (!res.ok) {
-      showToast('error', res.error ?? 'Could not open Recycle Bin.');
-    } else {
-      showToast('info', 'Opened Recycle Bin.');
-    }
+    if (!res.ok) showToast('error', res.error ?? 'Could not open Recycle Bin.');
   }, [showToast]);
+
+  const handleDriveCommand = useCallback(
+    async (command: DriveCommand, target: string, name = '', label?: string) => {
+      const res = await bubbleApi.runDriveCommand(command, target, label);
+      if (res.error) showToast('error', res.error);
+      else if (res.ok && command === 'eject') {
+        showToast('success', `${name} can be unplugged now`);
+        if (directory.currentPath.toLowerCase().startsWith(target.toLowerCase())) {
+          navigateAndRecord(THIS_PC_PATH, 'out');
+        }
+      }
+    },
+    [directory.currentPath, navigateAndRecord, showToast]
+  );
+
+  const handleSignIn = useCallback(async () => {
+    const res = await bubbleApi.connectShare(directory.currentPath);
+    if (res.ok) void directory.refresh();
+    else if (res.error) showToast('error', res.error);
+  }, [directory, showToast]);
+
+  const handleCloudPinned = useCallback(
+    async (targets: FsItem[], pinned: boolean) => {
+      const res = await bubbleApi.setCloudPinned(
+        targets.map((target) => target.path),
+        pinned
+      );
+      if (!res.ok) showToast('error', res.error ?? 'Could not change this.');
+      void directory.refresh();
+    },
+    [directory, showToast]
+  );
 
   const handleTogglePinFolder = useCallback(
     (folderPath: string, label?: string) => {
@@ -838,18 +899,26 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         return;
       }
       const res = await bubbleApi.resolvePathInput(trimmed);
-      if (!res.ok || !res.path) {
+      if (!res.ok) {
         setAddressError(res.error ?? 'Path does not exist.');
         return;
       }
       setIsEditingAddress(false);
       setAddressError(null);
+      if (res.filePath) {
+        const opened = await bubbleApi.openFile(res.filePath);
+        if (opened.navigateTo) navigateAndRecord(opened.navigateTo, 'in');
+        else if (!opened.ok) showToast('error', opened.error ?? 'Could not open this file.');
+        return;
+      }
+      // Without a path, Windows has opened it.
+      if (!res.path) return;
       const isRootOrAncestor =
         res.path === THIS_PC_PATH ||
         directory.currentPath.toLowerCase().startsWith(res.path.toLowerCase());
       navigateAndRecord(res.path, isRootOrAncestor ? 'out' : 'in');
     },
-    [directory.currentPath, navigateAndRecord]
+    [directory.currentPath, navigateAndRecord, showToast]
   );
 
   // Transfer helper (copy/move) with conflict modal fallback
@@ -881,7 +950,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       cutToken?: number,
       resolutions?: ConflictResolutions
     ) => {
-      if (sourcePaths.length === 0 || !destDir || destDir === THIS_PC_PATH) return;
+      if (sourcePaths.length === 0 || !destDir || isVirtualPath(destDir)) return;
       try {
         const res =
           operation === 'copy'
@@ -986,7 +1055,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const handlePaste = useCallback(
     async (destOverride?: string) => {
       const destDir = destOverride ?? directory.currentPath;
-      if (destDir === THIS_PC_PATH) {
+      if (isVirtualPath(destDir)) {
         showToast('info', 'Navigate into a drive or folder to paste.');
         return;
       }
@@ -1127,7 +1196,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
 
   const handleCreateSubmit = useCallback(
     async (name: string, templateContent?: string) => {
-      if (!createDialog || directory.currentPath === THIS_PC_PATH) return;
+      if (!createDialog || isVirtualPath(directory.currentPath)) return;
       const mode = createDialog.mode;
       const res =
         mode === 'folder'
@@ -1157,6 +1226,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     async (newName: string) => {
       if (!renameTarget) return;
       const oldPath = renameTarget.path;
+      if (renameTarget.kind === 'drive') {
+        setRenameTarget(null);
+        void handleDriveCommand('rename', oldPath, renameTarget.name, newName);
+        return;
+      }
       const res = await bubbleApi.renameItem(oldPath, newName);
       if (res.needsAdmin) {
         setRenameTarget(null);
@@ -1176,7 +1250,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       showToast('success', `Renamed to "${newName}"`);
       void directory.refresh(res.createdPaths[0] ?? undefined);
     },
-    [directory, invalidateThumbsForPaths, pushUndo, renameTarget, showToast]
+    [directory, handleDriveCommand, invalidateThumbsForPaths, pushUndo, renameTarget, showToast]
   );
 
   const [openArchive, setOpenArchive] = useState<FsItem | null>(null);
@@ -1357,20 +1431,21 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     (field: SortField, direction?: 'asc' | 'desc') => {
       const nextDirection =
         direction ??
-        (settings.sortBy === field
-          ? settings.sortDirection === 'asc'
+        (folderView.sortBy === field
+          ? folderView.sortDirection === 'asc'
             ? 'desc'
             : 'asc'
-          : field === 'modified' || field === 'size'
+          : field === 'modified' || field === 'created' || field === 'size'
             ? 'desc'
             : 'asc');
-      void handleUpdateSettings({
-        ...settings,
-        sortBy: field,
-        sortDirection: nextDirection,
-      });
+      const sort = { sortBy: field, sortDirection: nextDirection };
+      void handleUpdateSettings(
+        settings.rememberFolderViews
+          ? withFolderView(settings, directory.currentPath, { ...folderView, ...sort })
+          : { ...settings, ...sort }
+      );
     },
-    [handleUpdateSettings, settings]
+    [directory.currentPath, folderView, handleUpdateSettings, settings]
   );
 
   const handleDropItems = useCallback(
@@ -1411,7 +1486,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const handleShowShellMenu = useCallback(
     async (targets: FsItem[]) => {
       const isBackground = targets.length === 0;
-      if (isBackground && directory.currentPath === THIS_PC_PATH) return;
+      if (isBackground && isVirtualPath(directory.currentPath)) return;
       const paths = isBackground ? [directory.currentPath] : targets.map((t) => t.path);
       const res = await bubbleApi.showShellMenu(paths, isBackground);
       if (!res.ok) {
@@ -1588,6 +1663,72 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
                 : []),
             ]
           : []),
+        ...(isDrive && isWindowsApp && single
+          ? [
+              { type: 'separator' as const, id: 'sep-drive' },
+              ...(item.driveMeta?.isEjectable
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'eject',
+                      label: 'Eject',
+                      icon: <Unplug size={14} />,
+                      onSelect: () => void handleDriveCommand('eject', item.path, item.name),
+                    },
+                  ]
+                : []),
+              item.driveMeta?.isNetwork
+                ? {
+                    type: 'item' as const,
+                    id: 'disconnect',
+                    label: 'Disconnect Network Drive',
+                    icon: <Unplug size={14} />,
+                    onSelect: () => void handleDriveCommand('disconnect', item.path, item.name),
+                  }
+                : {
+                    type: 'item' as const,
+                    id: 'format',
+                    label: 'Format…',
+                    icon: <HardDrive size={14} />,
+                    danger: true,
+                    onSelect: () => void handleDriveCommand('format', item.path, item.name),
+                  },
+            ]
+          : []),
+        ...(isWindowsApp && single && /^\\\\[^\\]+\\[^\\]+\\?$/.test(item.path)
+          ? [
+              {
+                type: 'item' as const,
+                id: 'map-drive',
+                label: 'Map Network Drive…',
+                icon: <Network size={14} />,
+                onSelect: () =>
+                  void handleDriveCommand('map', item.path.replace(/\\$/, ''), item.name),
+              },
+            ]
+          : []),
+        ...(isWindowsApp && targets.some((target) => target.cloudStatus)
+          ? [
+              { type: 'separator' as const, id: 'sep-cloud' },
+              {
+                type: 'item' as const,
+                id: 'cloud-pin',
+                label: 'Always Keep on This Device',
+                icon: <Pin size={14} />,
+                active: targets.every((target) => target.cloudStatus === 'pinned'),
+                onSelect: () => void handleCloudPinned(targets, true),
+              },
+              {
+                type: 'item' as const,
+                id: 'cloud-free',
+                label: 'Free Up Space',
+                icon: <Cloud size={14} />,
+                disabled: targets.every((target) => target.cloudStatus === 'online'),
+                disabledReason: 'This is only online already',
+                onSelect: () => void handleCloudPinned(targets, false),
+              },
+            ]
+          : []),
         { type: 'separator', id: 'sep-archive' },
         ...(isArchive && single
           ? [
@@ -1673,9 +1814,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Rename',
           icon: <Pencil size={14} />,
           shortcut: firstKey(kb.renameItem),
-          disabled: isDrive || !single,
+          disabled: !single || (isDrive && !canRenameDrive(item)),
           disabledReason: isDrive
-            ? 'Cannot rename a drive root'
+            ? 'Cannot rename this drive'
             : !single
               ? 'Select a single item to rename'
               : undefined,
@@ -1738,8 +1879,10 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [
       activeIde,
       directory,
+      handleCloudPinned,
       handleCompressZip,
       handleCopyText,
+      handleDriveCommand,
       handleCopyToClipboard,
       handleCutToClipboard,
       handleDuplicate,
@@ -1757,10 +1900,45 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     ]
   );
 
+  const openColumnsMenu = useCallback((x: number, y: number) => {
+    const choose = (column: DetailsColumn): void => {
+      const current = settingsRef.current;
+      const shown = current.detailsColumns;
+      void handleUpdateSettings({
+        ...current,
+        detailsColumns: shown.includes(column)
+          ? shown.filter((entry) => entry !== column)
+          : [...shown, column],
+      });
+    };
+    setContextMenu({
+      x,
+      y,
+      ariaLabel: 'Columns',
+      entries: [
+        { type: 'header', id: 'hdr-columns', label: 'Extra columns' },
+        // Windows reads all of these except the creation date.
+        ...DETAILS_COLUMNS.filter((column) => isWindowsApp || column === 'created').map(
+          (column): ContextMenuEntry => {
+            const isShown = settingsRef.current.detailsColumns.includes(column);
+            return {
+              type: 'item',
+              id: `column-${column}`,
+              label: DETAILS_COLUMN_LABELS[column],
+              icon: isShown ? <Check size={14} /> : <span style={{ width: 14 }} />,
+              active: isShown,
+              onSelect: () => choose(column),
+            };
+          }
+        ),
+      ],
+    });
+  }, [handleUpdateSettings]);
+
   const openBackgroundContextMenu = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
-      const isRoot = directory.currentPath === THIS_PC_PATH;
+      const isRoot = isVirtualPath(directory.currentPath);
       const kb = settings.keybinds;
       const hasFilesToPaste = Boolean(clipboard && clipboard.paths.length > 0);
       const hasClipboard = hasFilesToPaste || Boolean(clipboard?.hasImage);
@@ -1811,7 +1989,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           icon: <Orbit size={14} />,
           shortcut: firstKey(kb.viewOrbit),
           active: viewMode === 'orbit',
-          onSelect: () => explorerTabs.setActiveTabViewMode('orbit'),
+          onSelect: () => changeViewMode('orbit'),
         },
         {
           type: 'item',
@@ -1820,7 +1998,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           icon: <List size={14} />,
           shortcut: firstKey(kb.viewDetails),
           active: viewMode === 'details',
-          onSelect: () => explorerTabs.setActiveTabViewMode('details'),
+          onSelect: () => changeViewMode('details'),
         },
         {
           type: 'item',
@@ -1829,7 +2007,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           icon: <LayoutGrid size={14} />,
           shortcut: firstKey(kb.viewGrid),
           active: viewMode === 'grid',
-          onSelect: () => explorerTabs.setActiveTabViewMode('grid'),
+          onSelect: () => changeViewMode('grid'),
         },
         {
           type: 'item',
@@ -1839,7 +2017,29 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           shortcut: firstKey(kb.toggleHidden),
           onSelect: () => void handleUpdateSettings({ ...settings, showHidden: !settings.showHidden }),
         },
+        ...(viewMode === 'details'
+          ? [
+              {
+                type: 'item' as const,
+                id: 'columns',
+                label: 'Choose Columns…',
+                icon: <Columns3 size={14} />,
+                onSelect: () => openColumnsMenu(e.clientX, e.clientY),
+              },
+            ]
+          : []),
         { type: 'separator', id: 'sep-tools' },
+        ...(isWindowsApp && isRoot
+          ? [
+              {
+                type: 'item' as const,
+                id: 'map-drive',
+                label: 'Map Network Drive…',
+                icon: <Network size={14} />,
+                onSelect: () => void handleDriveCommand('map', ''),
+              },
+            ]
+          : []),
         ...(isWindowsApp && !isRoot
           ? [
               {
@@ -2140,14 +2340,14 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           handleCycleTab(-1);
           break;
         case 'newFolder':
-          if (directory.currentPath === THIS_PC_PATH) {
+          if (isVirtualPath(directory.currentPath)) {
             showToast('info', 'Open a drive or folder first.');
           } else {
             setCreateDialog({ mode: 'folder' });
           }
           break;
         case 'newFile':
-          if (directory.currentPath === THIS_PC_PATH) {
+          if (isVirtualPath(directory.currentPath)) {
             showToast('info', 'Open a drive or folder first.');
           } else {
             setCreateDialog({ mode: 'file' });
@@ -2155,7 +2355,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           break;
         case 'renameItem': {
           const item = directory.selectedItem;
-          if (!item || item.kind === 'drive') {
+          if (!item || (item.kind === 'drive' && !canRenameDrive(item))) {
             showToast('info', 'Select a file or folder to rename.');
           } else {
             setRenameTarget(item);
@@ -2224,13 +2424,13 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           void handleUpdateSettings({ ...settings, showQuickAccess: !settings.showQuickAccess });
           break;
         case 'viewOrbit':
-          explorerTabs.setActiveTabViewMode('orbit');
+          changeViewMode('orbit');
           break;
         case 'viewDetails':
-          explorerTabs.setActiveTabViewMode('details');
+          changeViewMode('details');
           break;
         case 'viewGrid':
-          explorerTabs.setActiveTabViewMode('grid');
+          changeViewMode('grid');
           break;
       }
     },
@@ -2271,6 +2471,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     Boolean(renameTarget) ||
     Boolean(adminPrompt) ||
     Boolean(openArchive) ||
+    isRecycleBinOpen ||
     Boolean(deleteConfirmItems) ||
     Boolean(conflictState) ||
     Boolean(propertiesState) ||
@@ -2290,6 +2491,12 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       if (propertiesState) {
         e.preventDefault();
         setPropertiesState(null);
+        return;
+      }
+      if (isRecycleBinOpen || openArchive) {
+        e.preventDefault();
+        setIsRecycleBinOpen(false);
+        setOpenArchive(null);
         return;
       }
       if (createDialog) {
@@ -2336,6 +2543,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     createDialog,
     deleteConfirmItems,
     isEditingAddress,
+    isRecycleBinOpen,
+    openArchive,
     propertiesState,
     renameTarget,
     search.isOpen,
@@ -2372,6 +2581,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     parentPath: directory.listing.parentPath,
     loading: directory.loading,
     error: directory.listing.error,
+    onSignIn: directory.listing.canSignIn ? () => void handleSignIn() : undefined,
     filterQuery: directory.filterQuery,
     onItemClick: directory.handleItemClick,
     onOpenItem: (item: FsItem) => void handleOpenItem(item),
@@ -2442,9 +2652,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         filterInputRef={filterInputRef}
         onOpenDeepSearch={() => search.open()}
         viewMode={viewMode}
-        onChangeViewMode={(mode: ViewMode) => explorerTabs.setActiveTabViewMode(mode)}
-        sortBy={settings.sortBy}
-        sortDirection={settings.sortDirection}
+        onChangeViewMode={changeViewMode}
+        sortBy={folderView.sortBy}
+        sortDirection={folderView.sortDirection}
         onChangeSort={(field, dir) => handleChangeSort(field, dir)}
         foldersOnly={settings.foldersOnly}
         onToggleFoldersOnly={() =>
@@ -2479,7 +2689,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
               navigateAndRecord(path, path === THIS_PC_PATH ? 'out' : 'in');
             }}
             onOpenInNewTab={(path) => handleOpenNewTab(path)}
-            onOpenRecycleBin={() => void handleOpenRecycleBin()}
+            onOpenRecycleBin={() => setIsRecycleBinOpen(true)}
             onPinCurrent={() =>
               handleTogglePinFolder(directory.currentPath, directory.listing.displayName)
             }
@@ -2507,9 +2717,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           {viewMode === 'details' && (
             <DetailsView
               {...sharedViewProps}
-              sortBy={settings.sortBy}
-              sortDirection={settings.sortDirection}
+              sortBy={folderView.sortBy}
+              sortDirection={folderView.sortDirection}
               onChangeSort={(field) => handleChangeSort(field)}
+              columns={settings.detailsColumns}
+              onContextMenuHeader={(e) => openColumnsMenu(e.clientX, e.clientY)}
               onToggleSelectAll={directory.toggleSelectAll}
             />
           )}
@@ -2553,7 +2765,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         onOpenIde={() => void handleOpenInIde(false)}
         onOpenFocused={() => void handleOpenItem(directory.selectedItem)}
         onNewFolder={() => {
-          if (directory.currentPath === THIS_PC_PATH) {
+          if (isVirtualPath(directory.currentPath)) {
             showToast('info', 'Open a drive or folder first.');
           } else {
             setCreateDialog({ mode: 'folder' });
@@ -2574,7 +2786,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           onClearSelection={directory.clearSelection}
           clipboardMode={clipboard?.mode ?? null}
           clipboardCount={clipboard?.paths.length ?? 0}
-          canPaste={Boolean(clipboard && clipboard.paths.length > 0 && directory.currentPath !== THIS_PC_PATH)}
+          canPaste={Boolean(clipboard && clipboard.paths.length > 0 && !isVirtualPath(directory.currentPath))}
           onPaste={() => handlePaste()}
           onClearClipboard={() => {
             if (clipboard) void bubbleApi.clearClipboardFiles(clipboard.token).then(syncClipboard);
@@ -2587,8 +2799,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           }
           onShowProperties={() => void handleOpenProperties()}
           viewMode={viewMode}
-          sortBy={settings.sortBy}
-          sortDirection={settings.sortDirection}
+          sortBy={folderView.sortBy}
+          sortDirection={folderView.sortDirection}
           keybinds={settings.keybinds}
         />
       )}
@@ -2621,6 +2833,17 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       )}
 
       <JobsPanel />
+
+      {isRecycleBinOpen && (
+        <RecycleBinModal
+          onChanged={(message) => {
+            showToast('success', message);
+            void directory.refresh();
+          }}
+          onOpenInWindows={() => void handleOpenRecycleBinInWindows()}
+          onClose={() => setIsRecycleBinOpen(false)}
+        />
+      )}
 
       {openArchive && (
         <ArchiveModal

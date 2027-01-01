@@ -54,6 +54,10 @@ import { getUserDataPath, writeClipboardText } from './electron/platformShell';
 import { describeItems, jobs, type Job } from './electron/jobs';
 import { createShortcuts } from './electron/shellService';
 import { disposeStaleBackups } from './electron/replacedBackups';
+import { listRecycleBin } from './electron/recycleBin';
+import { getItemDetails } from './electron/itemDetails';
+import { getFileIcon, getThumbnail } from './electron/thumbnails';
+import { setCloudPinned } from './electron/cloudFiles';
 import { searchDirectory } from './electron/searchService';
 import { createDefaultSettings, loadSettings, saveSettings } from './electron/settingsStore';
 
@@ -217,6 +221,14 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    getItemDetails: (args) => getItemDetails(args[0] as string[], args[1] as DetailsColumn[]),
+    listRecycleBin: () => listRecycleBin(),
+    emptyRecycleBin: () => NEEDS_DESKTOP_APP,
+    runDriveCommand: () => NEEDS_DESKTOP_APP,
+    connectShare: () => NEEDS_DESKTOP_APP,
+    setCloudPinned: (args) => setCloudPinned(args[0] as string[], args[1] as boolean),
+    getThumbnail: (args) => getThumbnail(args[0] as string, args[1] as number),
+    getFileIcon: (args) => getFileIcon(args[0] as string),
     cancelSearch: (args) => searches.get(args[0] as number)?.abort(),
     listArchive: (args) => listArchive(args[0] as string),
     openArchiveEntry: () => NEEDS_DESKTOP_APP,
