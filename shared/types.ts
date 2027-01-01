@@ -254,6 +254,10 @@ export interface TrashResult extends ActionResult {
   undoRecord?: UndoRecord;
 }
 
+/** Archives that can be listed and extracted. Windows itself opens those that are not ZIP. */
+export const ARCHIVE_EXTENSION =
+  /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tar\.(gz|bz2|xz|zst)|cab|iso)$/i;
+
 export interface ArchiveEntry {
   path: string;
   sizeBytes: number;

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 import zlib
 from pathlib import Path
 from typing import Optional
@@ -524,6 +525,24 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.wait_for_timeout(450)
         assert page.locator(".preview-archive-path-inner").count() >= 1
         maybe_shot(page, shots_dir, "05_preview_zip_1280x820.png")
+
+        # Browse inside an archive and take one file out
+        with zipfile.ZipFile(sandbox_root / "nested.zip", "w") as archive:
+            archive.writestr("docs/deep/inner.txt", "inner")
+            archive.writestr("docs/other.txt", "other")
+        page.keyboard.press("F5")
+        page.locator(".grid-card", has_text="nested.zip").click(button="right")
+        page.get_by_role("menuitem", name="Browse Archive").click()
+        archive_view = page.locator(".archive-dialog")
+        archive_view.get_by_role("button", name="docs", exact=True).click()
+        archive_view.get_by_role("button", name="deep", exact=True).wait_for(state="visible", timeout=3000)
+        maybe_shot(page, shots_dir, "05b_archive_1280x820.png")
+        check_no_native_titles(page, "archive browser")
+        archive_view.get_by_label("Select deep").check()
+        archive_view.get_by_role("button", name="Extract 1 Selected").click()
+        page.locator(".grid-card", has_text="nested").nth(1).wait_for(state="visible", timeout=5000)
+        assert (sandbox_root / "nested" / "docs" / "deep" / "inner.txt").read_text() == "inner"
+        assert not (sandbox_root / "nested" / "docs" / "other.txt").exists(), "Extracted too much"
 
         # 9. Properties Modal + SHA-256 verification + zero horizontal overflow
         page.locator(".grid-card", has_text="sample.png").click()

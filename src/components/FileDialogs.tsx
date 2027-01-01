@@ -130,7 +130,7 @@ interface DialogShellProps {
   children: React.ReactNode;
 }
 
-const DialogShell: React.FC<DialogShellProps> = ({
+export const DialogShell: React.FC<DialogShellProps> = ({
   titleId,
   className = '',
   onClose,

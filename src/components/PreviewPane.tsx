@@ -23,6 +23,8 @@ import {
 import type { FilePreviewData, FsItem } from '../../shared/types';
 import { bubbleApi } from '../utils/bubbleApi';
 
+const MAX_ARCHIVE_ROWS = 200;
+
 export interface PreviewPaneProps {
   item: FsItem | null;
   preview: FilePreviewData | null;
@@ -352,7 +354,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {entries.map((entry) => (
+                  {entries.slice(0, MAX_ARCHIVE_ROWS).map((entry) => (
                     <tr key={entry.path}>
                       <td className="preview-archive-path" data-tooltip={entry.path}>
                         <div className="preview-archive-path-inner">
@@ -371,6 +373,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                   ))}
                 </tbody>
               </table>
+              {entries.length > MAX_ARCHIVE_ROWS && (
+                <div className="preview-muted-box">{entries.length - MAX_ARCHIVE_ROWS} more</div>
+              )}
             </div>
           )}
         </div>

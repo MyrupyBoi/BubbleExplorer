@@ -7,6 +7,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import {
+  ARCHIVE_EXTENSION,
   THIS_PC_PATH,
   type ActionResult,
   type ArchiveEntry,
@@ -949,6 +950,9 @@ export async function extractZip(
   }
 
   const mark = await readDownloadMark(resolvedZip);
+  if (!isZipFile(resolvedZip) && only) {
+    return { ok: false, error: 'Extract this whole archive to get files out of it.', createdPaths: [] };
+  }
   if (!isZipFile(resolvedZip)) return extractWithTar(resolvedZip, resolvedDest, didCreateRoot, mark, ctx);
 
   let reader: ZipReader;
@@ -1088,8 +1092,6 @@ export async function extractZip(
     await reader.close();
   }
 }
-
-const ARCHIVE_EXTENSION = /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tar\.(gz|bz2|xz|zst)|gz|bz2|xz|cab|iso)$/i;
 
 function isZipFile(filePath: string): boolean {
   return !ARCHIVE_EXTENSION.test(filePath) || /\.zip$/i.test(filePath);

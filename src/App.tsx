@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import {
   type ClipboardFiles,
+  ARCHIVE_EXTENSION,
   THIS_PC_PATH,
   type AppSettings,
   type BreadcrumbItem,
@@ -70,6 +71,7 @@ import { QuickAccessRail } from './components/QuickAccessRail';
 import { BubbleOrbit } from './components/BubbleOrbit';
 import { DetailsView } from './components/DetailsView';
 import { GridView } from './components/GridView';
+import { ArchiveModal } from './components/ArchiveModal';
 import { JobsPanel } from './components/JobsPanel';
 import { PreviewPane } from './components/PreviewPane';
 import { ActionHud } from './components/ActionHud';
@@ -1183,6 +1185,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [directory, invalidateThumbsForPaths, pushUndo, renameTarget, showToast]
   );
 
+  const [openArchive, setOpenArchive] = useState<FsItem | null>(null);
+
   const handleCompressZip = useCallback(
     async (targetsOverride?: FsItem[]) => {
       const targets = targetsOverride ?? getEffectiveTargets();
@@ -1193,6 +1197,10 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       }
       showToast('info', 'Compressing to ZIP…');
       const res = await bubbleApi.compressToZip(paths);
+      if (res.cancelled) {
+        showToast('info', 'Compression cancelled.');
+        return;
+      }
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not create ZIP archive.');
         return;
@@ -1205,9 +1213,14 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   );
 
   const handleExtractZip = useCallback(
-    async (item: FsItem) => {
+    async (item: FsItem, only?: string[]) => {
+      setOpenArchive(null);
       showToast('info', `Extracting "${item.name}"…`);
-      const res = await bubbleApi.extractZip(item.path);
+      const res = await bubbleApi.extractZip(item.path, undefined, only);
+      if (res.cancelled) {
+        showToast('info', 'Extraction cancelled.');
+        return;
+      }
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not extract ZIP archive.');
         return;
@@ -1527,7 +1540,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           : [item];
       const isDrive = item.kind === 'drive';
       const isFolder = item.kind === 'folder' || isDrive;
-      const isZip = item.kind === 'file' && getNormalizedExt(item.extension) === 'zip';
+      const isArchive = item.kind === 'file' && ARCHIVE_EXTENSION.test(item.name);
       const single = targets.length === 1;
       const kb = settings.keybinds;
 
@@ -1617,8 +1630,15 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
             ]
           : []),
         { type: 'separator', id: 'sep-archive' },
-        ...(isZip && single
+        ...(isArchive && single
           ? [
+              {
+                type: 'item' as const,
+                id: 'browse-archive',
+                label: 'Browse Archive',
+                icon: <FolderOpen size={14} />,
+                onSelect: () => setOpenArchive(item),
+              },
               {
                 type: 'item' as const,
                 id: 'extract-zip',
@@ -2291,6 +2311,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     Boolean(createDialog) ||
     Boolean(renameTarget) ||
     Boolean(adminPrompt) ||
+    Boolean(openArchive) ||
     Boolean(deleteConfirmItems) ||
     Boolean(conflictState) ||
     Boolean(propertiesState) ||
@@ -2641,6 +2662,15 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       )}
 
       <JobsPanel />
+
+      {openArchive && (
+        <ArchiveModal
+          item={openArchive}
+          onExtract={(item, only) => void handleExtractZip(item, only)}
+          onError={(message) => showToast('error', message)}
+          onClose={() => setOpenArchive(null)}
+        />
+      )}
 
       {adminPrompt && (
         <AdminPromptModal

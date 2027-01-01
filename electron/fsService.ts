@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  ARCHIVE_EXTENSION,
   THIS_PC_PATH,
   type ActionResult,
   type BreadcrumbItem,
@@ -691,7 +692,7 @@ export async function readFilePreview(
   }
 
   const ext = path.extname(resolved).slice(1).toLowerCase();
-  if (ext === 'zip') {
+  if (ARCHIVE_EXTENSION.test(resolved)) {
     if (!zipLister) {
       return { ok: true, kind: 'archive', archiveEntries: [] };
     }
@@ -702,7 +703,7 @@ export async function readFilePreview(
       return {
         ok: false,
         kind: 'error',
-        error: err instanceof Error ? err.message : 'Unable to read ZIP archive.',
+        error: err instanceof Error ? err.message : 'Unable to read this archive.',
       };
     }
   }
