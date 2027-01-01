@@ -183,6 +183,12 @@ def navigate_via_address_bar(page: Page, path_str: str) -> None:
     inp.wait_for(state="visible", timeout=5000)
     inp.fill(path_str)
     inp.press("Enter")
+    # The breadcrumbs change once the folder is listed. Until then, keys still act on the folder before.
+    page.wait_for_function(
+        "name => [...document.querySelectorAll('.breadcrumb-strip button')].at(-1)?.textContent.trim() === name",
+        arg=Path(path_str).name,
+        timeout=10000,
+    )
     page.wait_for_timeout(350)
 
 

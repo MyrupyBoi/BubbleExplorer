@@ -278,6 +278,7 @@ try {
       fs.writeFileSync(path.join(dir, 'text.txt'), 'x');
       app = await start([dir]);
       const page = await app.firstWindow();
+      await page.locator('.orbit-bubble.is-focused').waitFor();
       await page.keyboard.press('Control+2');
       await until(async () => (await page.locator('.details-item-icon img').count()) === 2, 'two icons');
       const thumbnail = await page.evaluate(
@@ -298,7 +299,7 @@ try {
       const diskpart = (...lines) => {
         const script = path.join(sandbox, 'diskpart.txt');
         fs.writeFileSync(script, lines.join('\r\n'));
-        execFileSync('diskpart', ['/s', script], { stdio: 'pipe' });
+        execFileSync('diskpart', ['/s', script], { stdio: 'pipe', timeout: 60_000 });
       };
       diskpart(
         `create vdisk file="${image}" maximum=64 type=expandable`,
@@ -309,7 +310,7 @@ try {
       try {
         app = await start([]);
         const page = await app.firstWindow();
-        await until(() => page.locator('.orbit-bubble').count(), 'the drives');
+        await page.locator('.orbit-bubble.is-focused').waitFor();
         assert.equal(await page.getByText('BubbleUSB').count(), 0);
         diskpart(`select vdisk file="${image}"`, 'select partition 1', 'assign letter=V');
         await until(() => page.getByText('BubbleUSB').count(), 'the new drive');
@@ -352,3 +353,5 @@ try {
     }
   }
 }
+// What a failed check left open must not keep this script waiting.
+process.exit();
