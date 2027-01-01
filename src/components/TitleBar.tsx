@@ -37,9 +37,10 @@ import type {
   ViewMode,
 } from '../../shared/types';
 import { THIS_PC_PATH } from '../../shared/types';
+import { useDropTargets } from '../hooks/useDropTargets';
+import type { DropHandler } from '../utils/dragAndDrop';
 import { tooltipProps } from './Tooltip';
 
-const BUBBLE_DRAG_MIME = 'application/x-bubble-paths';
 
 export interface ExplorerTabSummary {
   id: string;
@@ -53,7 +54,6 @@ export interface TitleBarProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: () => void;
-  onDropOnTab?: (tabId: string, sourcePaths: string[], mode: 'move' | 'copy') => void;
   onContextMenuTab?: (tab: ExplorerTabSummary, e: React.MouseEvent) => void;
 
   currentPath: string;
@@ -69,7 +69,7 @@ export interface TitleBarProps {
   onNavigateBreadcrumb: (path: string) => void;
   onOpenPathInNewTab?: (path: string) => void;
   onContextMenuBreadcrumb?: (crumb: BreadcrumbItem, e: React.MouseEvent) => void;
-  onDropOnBreadcrumb?: (sourcePaths: string[], destPath: string, mode: 'move' | 'copy') => void;
+  onDropItems?: DropHandler;
 
   isEditingAddress: boolean;
   addressInputRef: React.RefObject<HTMLInputElement | null>;
@@ -118,42 +118,12 @@ function firstKey(bindings: string[] | undefined, fallback: string): string {
   return formatBindingForDisplay(bindings[0]);
 }
 
-function normalizePathKey(p: string): string {
-  return p.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-function hasBubbleDragData(e: React.DragEvent): boolean {
-  return Array.from(e.dataTransfer.types).includes(BUBBLE_DRAG_MIME);
-}
-
-function parseDraggedPaths(e: React.DragEvent): string[] | null {
-  try {
-    const raw = e.dataTransfer.getData(BUBBLE_DRAG_MIME);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    const paths = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
-    return paths.length > 0 ? paths : null;
-  } catch {
-    return null;
-  }
-}
-
-function isInvalidSelfDrop(sourcePaths: string[], destPath: string): boolean {
-  const destKey = normalizePathKey(destPath);
-  return sourcePaths.some((src) => {
-    const srcKey = normalizePathKey(src);
-    return destKey === srcKey || destKey.startsWith(`${srcKey}/`);
-  });
-}
-
 export const TitleBar: React.FC<TitleBarProps> = ({
   tabs,
   activeTabId,
   onSelectTab,
   onCloseTab,
   onNewTab,
-  onDropOnTab,
   onContextMenuTab,
   currentPath,
   breadcrumbs,
@@ -167,7 +137,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onNavigateBreadcrumb,
   onOpenPathInNewTab,
   onContextMenuBreadcrumb,
-  onDropOnBreadcrumb,
+  onDropItems,
   isEditingAddress,
   addressInputRef,
   addressError,
@@ -199,8 +169,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const [draftAddress, setDraftAddress] = useState('');
   const [sortOpen, setSortOpen] = useState(false);
-  const [dragTabId, setDragTabId] = useState<string | null>(null);
-  const [dragCrumbPath, setDragCrumbPath] = useState<string | null>(null);
+  const { activeKey: dropKey, dropTarget } = useDropTargets(onDropItems);
 
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const breadcrumbStripRef = useRef<HTMLElement | null>(null);
@@ -296,12 +265,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
             const isTabRoot = tab.path === THIS_PC_PATH;
-            const isDropTarget = dragTabId === tab.id;
+            const isDropTarget = dropKey === `tab:${tab.id}`;
             const tabPathLabel = isTabRoot ? 'This PC' : tab.path;
             const tabDetailParts = [tabPathLabel];
             if (canCloseTabs) tabDetailParts.push('Middle-click to close');
-            if (!isTabRoot && onDropOnTab) {
-              tabDetailParts.push('Drop items to move · Ctrl+drop to copy');
+            if (!isTabRoot && onDropItems) {
+              tabDetailParts.push('Drop items here');
             }
 
             return (
@@ -335,26 +304,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     onContextMenuTab(tab, e);
                   }
                 }}
-                onDragOver={(e) => {
-                  if (!onDropOnTab || isTabRoot || !hasBubbleDragData(e)) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-                  setDragTabId(tab.id);
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                    setDragTabId((prev) => (prev === tab.id ? null : prev));
-                  }
-                }}
-                onDrop={(e) => {
-                  setDragTabId((prev) => (prev === tab.id ? null : prev));
-                  if (!onDropOnTab || isTabRoot) return;
-                  const sourcePaths = parseDraggedPaths(e);
-                  if (!sourcePaths || isInvalidSelfDrop(sourcePaths, tab.path)) return;
-                  e.preventDefault();
-                  const mode = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-                  onDropOnTab(tab.id, sourcePaths, mode);
-                }}
+                {...dropTarget(isTabRoot ? null : tab.path, { key: `tab:${tab.id}` })}
                 {...tooltipProps(
                   tab.title || 'This PC',
                   isActive && canCloseTabs ? kCloseTab : undefined,
@@ -537,11 +487,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 {breadcrumbs.map((crumb, idx) => {
                   const isLast = idx === breadcrumbs.length - 1;
                   const isCrumbRoot = crumb.path === THIS_PC_PATH;
-                  const isDropTarget = dragCrumbPath === crumb.path;
+                  const isDropTarget = dropKey === `crumb:${crumb.path}`;
                   const detailParts = [isCrumbRoot ? 'System drives' : crumb.path];
                   if (onOpenPathInNewTab) detailParts.push('Middle-click for new tab');
-                  if (!isCrumbRoot && onDropOnBreadcrumb) {
-                    detailParts.push('Drop items to move · Ctrl+drop to copy');
+                  if (!isCrumbRoot && onDropItems) {
+                    detailParts.push('Drop items here');
                   }
 
                   return (
@@ -572,26 +522,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                             onContextMenuBreadcrumb(crumb, e);
                           }
                         }}
-                        onDragOver={(e) => {
-                          if (!onDropOnBreadcrumb || isCrumbRoot || !hasBubbleDragData(e)) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-                          setDragCrumbPath(crumb.path);
-                        }}
-                        onDragLeave={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                            setDragCrumbPath((prev) => (prev === crumb.path ? null : prev));
-                          }
-                        }}
-                        onDrop={(e) => {
-                          setDragCrumbPath((prev) => (prev === crumb.path ? null : prev));
-                          if (!onDropOnBreadcrumb || isCrumbRoot) return;
-                          const sourcePaths = parseDraggedPaths(e);
-                          if (!sourcePaths || isInvalidSelfDrop(sourcePaths, crumb.path)) return;
-                          e.preventDefault();
-                          const mode = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-                          onDropOnBreadcrumb(sourcePaths, crumb.path, mode);
-                        }}
+                        {...dropTarget(isCrumbRoot ? null : crumb.path, { key: `crumb:${crumb.path}` })}
                         {...tooltipProps(crumb.label, undefined, detailParts.join(' · '), 'bottom')}
                       >
                         {idx === 0 && <HardDrive size={12} />}

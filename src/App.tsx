@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  type ClipboardFiles,
   THIS_PC_PATH,
   type AppSettings,
   type BreadcrumbItem,
@@ -50,6 +51,7 @@ import {
 } from '../shared/types';
 import { cloneDefaultKeybinds, formatBindingForDisplay } from '../shared/keybinds';
 import { bubbleApi } from './utils/bubbleApi';
+import type { DropRequest } from './utils/dragAndDrop';
 import { listenForLaunchTargets } from './utils/launchTargets';
 import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
 import { useDirectory } from './hooks/useDirectory';
@@ -103,11 +105,6 @@ const FALLBACK_SETTINGS: AppSettings = {
   recentFolders: [],
 };
 
-interface ClipboardState {
-  mode: 'copy' | 'cut';
-  paths: string[];
-}
-
 interface UndoEntry {
   label: string;
   record: UndoRecord;
@@ -118,7 +115,8 @@ interface ConflictState {
   operation: 'copy' | 'move';
   sourcePaths: string[];
   destDir: string;
-  clearClipboardOnDone: boolean;
+  /** Set when this moves cut files, so the clipboard can be emptied afterwards. */
+  cutToken?: number;
 }
 
 interface ContextMenuState {
@@ -181,7 +179,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const [addressError, setAddressError] = useState<string | null>(null);
 
   // Clipboard & Undo state
-  const [clipboard, setClipboard] = useState<ClipboardState | null>(null);
+  const [clipboard, setClipboard] = useState<ClipboardFiles | null>(null);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
 
   // Overlays & Dialogs
@@ -844,13 +842,32 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   );
 
   // Transfer helper (copy/move) with conflict modal fallback
+  const syncClipboard = useCallback(async (): Promise<ClipboardFiles | null> => {
+    try {
+      const current = await bubbleApi.readClipboardFiles();
+      setClipboard(current);
+      return current;
+    } catch {
+      setClipboard(null);
+      return null;
+    }
+  }, []);
+
+  // Other programs change the clipboard while this window is in the background.
+  useEffect(() => {
+    const refresh = (): void => void syncClipboard();
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [syncClipboard]);
+
   const executeTransfer = useCallback(
     async (
       operation: 'copy' | 'move',
       sourcePaths: string[],
       destDir: string,
       policy: ConflictPolicy,
-      clearClipboardOnDone: boolean,
+      cutToken?: number,
       resolutions?: ConflictResolutions
     ) => {
       if (sourcePaths.length === 0 || !destDir || destDir === THIS_PC_PATH) return;
@@ -866,7 +883,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
             operation,
             sourcePaths,
             destDir,
-            clearClipboardOnDone,
+            cutToken,
           });
           return;
         }
@@ -894,8 +911,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           showToast('info', 'No items changed.');
         }
 
-        if (clearClipboardOnDone) {
-          setClipboard(null);
+        if (cutToken !== undefined) {
+          await bubbleApi.clearClipboardFiles(cutToken).catch(() => {});
+          void syncClipboard();
         }
         invalidateThumbsForPaths(sourcePaths);
         const focusHint =
@@ -907,57 +925,81 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         showToast('error', err instanceof Error ? err.message : `Failed to ${operation} items.`);
       }
     },
-    [directory, invalidateThumbsForPaths, pushUndo, showToast]
+    [directory, invalidateThumbsForPaths, pushUndo, showToast, syncClipboard]
   );
 
   const handleCopyToClipboard = useCallback(
-    (targetsOverride?: FsItem[]) => {
+    async (targetsOverride?: FsItem[]) => {
       const targets = targetsOverride ?? getEffectiveTargets();
       const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
       if (paths.length === 0) {
         showToast('info', 'Select a file or folder to copy.');
         return;
       }
-      setClipboard({ mode: 'copy', paths });
+      try {
+        setClipboard(await bubbleApi.writeClipboardFiles(paths, 'copy'));
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Could not copy.');
+        return;
+      }
       showToast('info', `Copied ${pluralize(paths.length, 'item')} to clipboard`);
     },
     [getEffectiveTargets, showToast]
   );
 
   const handleCutToClipboard = useCallback(
-    (targetsOverride?: FsItem[]) => {
+    async (targetsOverride?: FsItem[]) => {
       const targets = targetsOverride ?? getEffectiveTargets();
       const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
       if (paths.length === 0) {
         showToast('info', 'Select a file or folder to cut.');
         return;
       }
-      setClipboard({ mode: 'cut', paths });
+      try {
+        setClipboard(await bubbleApi.writeClipboardFiles(paths, 'cut'));
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Could not cut.');
+        return;
+      }
       showToast('info', `Cut ${pluralize(paths.length, 'item')} — paste to move`);
     },
     [getEffectiveTargets, showToast]
   );
 
   const handlePaste = useCallback(
-    (destOverride?: string) => {
+    async (destOverride?: string) => {
       const destDir = destOverride ?? directory.currentPath;
-      if (!clipboard || clipboard.paths.length === 0) {
-        showToast('info', 'Clipboard is empty.');
-        return;
-      }
       if (destDir === THIS_PC_PATH) {
         showToast('info', 'Navigate into a drive or folder to paste.');
         return;
       }
-      void executeTransfer(
-        clipboard.mode === 'cut' ? 'move' : 'copy',
-        clipboard.paths,
+      // Read again: another program may have copied something since.
+      const current = await syncClipboard();
+      if (current?.hasImage) {
+        const res = await bubbleApi.pasteClipboardImage(destDir);
+        pushUndo('Paste image', res.undoRecord);
+        if (!res.ok) {
+          showToast('error', res.error ?? 'Could not paste the image.');
+          return;
+        }
+        showToast('success', 'Saved the copied image as a file');
+        void directory.refresh(res.createdPaths[0]);
+        return;
+      }
+      if (!current || current.paths.length === 0) {
+        showToast('info', 'There are no files on the clipboard.');
+        return;
+      }
+      const isCut = current.mode === 'cut';
+      await executeTransfer(
+        isCut ? 'move' : 'copy',
+        current.paths,
         destDir,
         'ask',
-        clipboard.mode === 'cut'
+        isCut ? current.token : undefined
       );
     },
-    [clipboard, directory.currentPath, executeTransfer, showToast]
+    [directory, executeTransfer, pushUndo, showToast, syncClipboard]
   );
 
   const handleDuplicate = useCallback(
@@ -1285,46 +1327,39 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [handleUpdateSettings, settings]
   );
 
-  const handleDropOnFolder = useCallback(
-    (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => {
-      void executeTransfer(mode, sourcePaths, destFolderPath, 'ask', false);
-    },
-    [executeTransfer]
-  );
-
-  const handleDropOnTab = useCallback(
-    (tabId: string, sourcePaths: string[], mode: 'move' | 'copy') => {
-      const tab = explorerTabs.tabs.find((t) => t.id === tabId);
-      if (!tab || tab.path === THIS_PC_PATH) {
-        showToast('info', 'Cannot drop files onto "This PC".');
-        return;
+  const handleDropItems = useCallback(
+    async ({ paths, contents, mode }: DropRequest, destPath: string) => {
+      if (paths.length > 0) {
+        await executeTransfer(mode === 'copy' ? 'copy' : 'move', paths, destPath, 'ask');
       }
-      void executeTransfer(mode, sourcePaths, tab.path, 'ask', false);
-    },
-    [executeTransfer, explorerTabs.tabs, showToast]
-  );
-
-  const handleDropExternalFiles = useCallback(
-    (files: FileList, destFolderPath: string) => {
-      if (destFolderPath === THIS_PC_PATH) {
-        showToast('info', 'Navigate into a drive or folder to drop files.');
-        return;
-      }
-      const paths: string[] = [];
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i] as File & { path?: string };
-        if (typeof f.path === 'string' && f.path.trim()) {
-          paths.push(f.path);
+      for (const file of contents) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const res = await bubbleApi.saveNewFile(destPath, file.name || 'Dropped file', bytes);
+        pushUndo('Drop file', res.undoRecord);
+        if (!res.ok) {
+          showToast('error', res.error ?? `Could not save "${file.name}".`);
+          return;
         }
+        void directory.refresh(res.createdPaths[0]);
       }
-      if (paths.length === 0) {
-        showToast('info', 'OS file drops require running BubbleExplorer in Electron.');
-        return;
-      }
-      void executeTransfer('copy', paths, destFolderPath, 'ask', false);
     },
-    [executeTransfer, showToast]
+    [directory, executeTransfer, pushUndo, showToast]
   );
+
+  // Electron would replace the whole app with a file that is dropped outside every target.
+  useEffect(() => {
+    const ignore = (e: DragEvent): void => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    };
+    window.addEventListener('dragover', ignore);
+    window.addEventListener('drop', ignore);
+    return () => {
+      window.removeEventListener('dragover', ignore);
+      window.removeEventListener('drop', ignore);
+    };
+  }, []);
 
   // Context menu builders
   const openItemContextMenu = useCallback(
@@ -1550,7 +1585,8 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       e.preventDefault();
       const isRoot = directory.currentPath === THIS_PC_PATH;
       const kb = settings.keybinds;
-      const hasClipboard = Boolean(clipboard && clipboard.paths.length > 0);
+      const hasFilesToPaste = Boolean(clipboard && clipboard.paths.length > 0);
+      const hasClipboard = hasFilesToPaste || Boolean(clipboard?.hasImage);
 
       const entries: ContextMenuEntry[] = [
         {
@@ -1576,9 +1612,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         {
           type: 'item',
           id: 'paste',
-          label: hasClipboard
+          label: hasFilesToPaste
             ? `Paste ${pluralize(clipboard!.paths.length, 'item')}`
-            : 'Paste',
+            : clipboard?.hasImage
+              ? 'Paste Image as File'
+              : 'Paste',
           icon: <ClipboardPaste size={14} />,
           shortcut: firstKey(kb.pasteItems),
           disabled: isRoot || !hasClipboard,
@@ -2151,8 +2189,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     },
     onContextMenuItem: openItemContextMenu,
     onContextMenuBackground: openBackgroundContextMenu,
-    onDropOnFolder: handleDropOnFolder,
-    onDropExternalFiles: handleDropExternalFiles,
+    onDropItems: handleDropItems,
     onGoBack: handleGoUp,
   };
 
@@ -2166,7 +2203,6 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         onSelectTab={handleSelectTab}
         onCloseTab={handleCloseTab}
         onNewTab={() => handleOpenNewTab(THIS_PC_PATH, 'This PC')}
-        onDropOnTab={handleDropOnTab}
         onContextMenuTab={openTabContextMenu}
         currentPath={directory.currentPath}
         breadcrumbs={directory.listing.breadcrumbs}
@@ -2186,9 +2222,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         }}
         onOpenPathInNewTab={(path) => handleOpenNewTab(path)}
         onContextMenuBreadcrumb={(crumb, e) => openFolderLinkContextMenu(crumb, 'crumb', e)}
-        onDropOnBreadcrumb={(sourcePaths, destPath, mode) =>
-          handleDropOnFolder(sourcePaths, destPath, mode)
-        }
+        onDropItems={handleDropItems}
         isEditingAddress={isEditingAddress}
         addressInputRef={addressInputRef}
         addressError={addressError}
@@ -2260,7 +2294,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
             onContextMenuFolder={(item, source, e) =>
               openFolderLinkContextMenu(item, source, e)
             }
-            onDropOnFolder={handleDropOnFolder}
+            onDropItems={handleDropItems}
           />
         )}
 
@@ -2349,7 +2383,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           clipboardCount={clipboard?.paths.length ?? 0}
           canPaste={Boolean(clipboard && clipboard.paths.length > 0 && directory.currentPath !== THIS_PC_PATH)}
           onPaste={() => handlePaste()}
-          onClearClipboard={() => setClipboard(null)}
+          onClearClipboard={() => {
+            if (clipboard) void bubbleApi.clearClipboardFiles(clipboard.token).then(syncClipboard);
+          }}
           canUndo={undoStack.length > 0}
           lastUndoLabel={undoStack[0]?.label}
           onUndo={() => void handleUndo()}
@@ -2412,7 +2448,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
               pending.sourcePaths,
               pending.destDir,
               'ask',
-              pending.clearClipboardOnDone,
+              pending.cutToken,
               resolutions
             );
           }}

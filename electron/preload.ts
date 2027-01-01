@@ -1,7 +1,8 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import type {
   AppSettings,
   BubbleApi,
+  ClipboardMode,
   ConflictPolicy,
   ConflictResolutions,
   ListDirectoryOptions,
@@ -76,6 +77,13 @@ const api: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('settings:changed', callback),
   getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
   setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
+  pasteClipboardImage: (destDir: string) => ipcRenderer.invoke('clipboard:pasteImage', destDir),
+  clearClipboardFiles: (token: number) => ipcRenderer.invoke('clipboard:clearFiles', token),
+  writeClipboardFiles: (paths: string[], mode: ClipboardMode) => ipcRenderer.invoke('clipboard:writeFiles', paths, mode),
+  readClipboardFiles: () => ipcRenderer.invoke('clipboard:readFiles'),
+  saveNewFile: (destDir: string, name: string, bytes: Uint8Array) => ipcRenderer.invoke('fs:saveNew', destDir, name, bytes),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  startDrag: (paths: string[]) => ipcRenderer.invoke('shell:startDrag', paths),
 };
 
 contextBridge.exposeInMainWorld('bubbleApi', api);

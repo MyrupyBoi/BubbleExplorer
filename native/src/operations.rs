@@ -28,7 +28,7 @@ enum TrashOutcome {
 
 #[derive(Default)]
 struct TrashState {
-    /// Keyed by lowercased path.
+    /// Keyed by the lowercased path as the shell reports it.
     outcomes: RefCell<HashMap<String, TrashOutcome>>,
     cancelled: Cell<bool>,
 }
@@ -108,7 +108,14 @@ impl IFileOperationProgressSink_Impl for TrashSink_Impl {
     fn ResumeTimer(&self) -> windows::core::Result<()> { Ok(()) }
 }
 
-fn trash_batch(paths: &[String], state: &Rc<TrashState>, ctx: &Context) -> windows::core::Result<()> {
+/// The shell reports long names (`runneradmin`) even for items asked for by short ones (`RUNNER~1`).
+fn canonical_key(path: &str) -> String {
+    let found = shell_item(path).ok().and_then(|item| item_path(&item));
+    found.unwrap_or_else(|| path.to_string()).to_lowercase()
+}
+
+/// `paths` holds each item's path and its key in `TrashState::outcomes`.
+fn trash_batch(paths: &[(String, String)], state: &Rc<TrashState>, ctx: &Context) -> windows::core::Result<()> {
     unsafe {
         let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         let quiet = FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0 | FOF_ALLOWUNDO.0;
@@ -118,14 +125,14 @@ fn trash_batch(paths: &[String], state: &Rc<TrashState>, ctx: &Context) -> windo
         let sink: IFileOperationProgressSink =
             TrashSink { state: state.clone(), ctx }.into();
         let mut queued = false;
-        for path in paths {
+        for (path, key) in paths {
             match shell_item(path) {
                 Ok(item) => {
                     operation.DeleteItem(&item, &sink)?;
                     queued = true;
                 }
                 Err(err) => {
-                    state.outcomes.borrow_mut().insert(path.to_lowercase(), TrashOutcome::Failed(err.code()));
+                    state.outcomes.borrow_mut().insert(key.clone(), TrashOutcome::Failed(err.code()));
                 }
             }
         }
@@ -146,44 +153,46 @@ fn root_of(path: &str) -> String {
 pub fn trash(args: &Value, ctx: &Context) -> Outcome {
     let paths = texts(args, "paths")?;
     let state = Rc::new(TrashState::default());
-    let mut rest = paths.clone();
+    let keyed: Vec<(String, String)> =
+        paths.iter().map(|path| (path.clone(), canonical_key(path))).collect();
+    let mut rest = keyed.clone();
     let mut refusals: HashMap<String, u32> = HashMap::new();
     while !rest.is_empty() && !state.cancelled.get() {
         let result = trash_batch(&rest, &state, ctx);
         let before = rest.len();
         // Refusing an item aborts the whole batch, so the others have to be tried again.
-        let refused: Vec<String> = {
+        let refused: Vec<(String, String)> = {
             let outcomes = state.outcomes.borrow();
             let (finished, left): (Vec<_>, Vec<_>) =
-                rest.into_iter().partition(|path| outcomes.contains_key(&path.to_lowercase()));
+                rest.into_iter().partition(|(_, key)| outcomes.contains_key(key));
             rest = left;
             finished
                 .into_iter()
-                .filter(|p| matches!(outcomes.get(&p.to_lowercase()), Some(TrashOutcome::NotRecyclable)))
+                .filter(|(_, key)| matches!(outcomes.get(key), Some(TrashOutcome::NotRecyclable)))
                 .collect()
         };
-        for path in refused {
-            *refusals.entry(root_of(&path)).or_default() += 1;
+        for (_, key) in refused {
+            *refusals.entry(root_of(&key)).or_default() += 1;
         }
         // A few refusals on the same drive mean that it has no Recycle Bin at all.
-        rest.retain(|path| {
-            let hopeless = refusals.get(&root_of(path)).is_some_and(|count| *count >= 3);
+        rest.retain(|(_, key)| {
+            let hopeless = refusals.get(&root_of(key)).is_some_and(|count| *count >= 3);
             if hopeless {
-                state.outcomes.borrow_mut().insert(path.to_lowercase(), TrashOutcome::NotRecyclable);
+                state.outcomes.borrow_mut().insert(key.clone(), TrashOutcome::NotRecyclable);
             }
             !hopeless
         });
         if rest.len() == before {
             let code = result.err().map_or(E_ABORT, |err| err.code());
-            for path in rest.drain(..) {
-                state.outcomes.borrow_mut().insert(path.to_lowercase(), TrashOutcome::Failed(code));
+            for (_, key) in rest.drain(..) {
+                state.outcomes.borrow_mut().insert(key, TrashOutcome::Failed(code));
             }
         }
     }
     let outcomes = state.outcomes.borrow();
-    let rows: Vec<Value> = paths
+    let rows: Vec<Value> = keyed
         .iter()
-        .map(|path| match outcomes.get(&path.to_lowercase()) {
+        .map(|(path, key)| match outcomes.get(key) {
             Some(TrashOutcome::Trashed(location)) => {
                 json!({ "path": path, "status": "trashed", "trashedPath": location })
             }

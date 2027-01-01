@@ -1,8 +1,18 @@
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeImage,
+  type IpcMainInvokeEvent,
+  type NativeImage,
+  type WebContents,
+} from 'electron';
 import {
   THIS_PC_PATH,
   type AppSettings,
+  type ClipboardMode,
   type ConflictPolicy,
   type ConflictResolutions,
   type LaunchTarget,
@@ -11,6 +21,12 @@ import {
   type UndoRecord,
 } from '../shared/types';
 import { compressToZip, extractZip, listZipEntries } from './archiveService';
+import {
+  clearClipboardFiles,
+  pasteClipboardImage,
+  readClipboardFiles,
+  writeClipboardFiles,
+} from './fileClipboard';
 import { FileManagerService, hasBackup } from './fileManagerService';
 import {
   copyItems,
@@ -20,6 +36,7 @@ import {
   duplicateItems,
   moveItems,
   renameItem,
+  saveNewFile,
   trashItems,
   undoOperation,
 } from './fsOperations';
@@ -103,6 +120,28 @@ async function restoreFileManagerAndExit(): Promise<void> {
   const { state } = await service.status();
   const result = state === 'off' && !hasBackup(app.getPath('userData')) ? { ok: true } : await service.disable();
   app.exit(result.ok ? 0 : 1);
+}
+
+/** A plain sheet of paper, for when Windows has no icon to drag. `startDrag` refuses to go without. */
+const FALLBACK_DRAG_ICON =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAQUlEQVR42mNgGAWDFawI/f6fmpgsB4iIyDyjBh51wKgDRh0w6oBRB4w6YNQBow4YdcCoA0YdMHQdMKAdk1FALwAA+6v6h9lyCigAAAAASUVORK5CYII=';
+
+/** Lets the system take over a drag, so that other programs can receive the files. */
+async function startFileDrag(sender: WebContents, paths: string[]): Promise<void> {
+  const files = paths.map((file) => path.resolve(file));
+  if (files.length === 0) return;
+  let icon: NativeImage = nativeImage.createFromDataURL(FALLBACK_DRAG_ICON);
+  try {
+    // The mouse is already moving, so a slow icon is not worth waiting for.
+    const found = await Promise.race([
+      app.getFileIcon(files[0], { size: 'normal' }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 120)),
+    ]);
+    if (found && !found.isEmpty()) icon = found;
+  } catch {
+    // Keep the plain icon.
+  }
+  if (!sender.isDestroyed()) sender.startDrag({ file: files[0], files, icon });
 }
 
 function windowFor(event: IpcMainInvokeEvent): ExplorerWindow | undefined {
@@ -306,6 +345,22 @@ function registerIpcHandlers(): void {
     const service = createFileManagerService();
     return enabled ? service.enable() : service.disable();
   });
+
+  ipcMain.handle('shell:startDrag', (event, paths: string[]) => startFileDrag(event.sender, paths));
+
+  ipcMain.handle('fs:saveNew', (_event, destDir: string, name: string, bytes: Uint8Array) =>
+    saveNewFile(destDir, name, bytes)
+  );
+
+  ipcMain.handle('clipboard:readFiles', () => readClipboardFiles());
+
+  ipcMain.handle('clipboard:writeFiles', (_event, paths: string[], mode: ClipboardMode) =>
+    writeClipboardFiles(paths, mode)
+  );
+
+  ipcMain.handle('clipboard:clearFiles', (_event, token: number) => clearClipboardFiles(token));
+
+  ipcMain.handle('clipboard:pasteImage', (_event, destDir: string) => pasteClipboardImage(destDir));
 
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 

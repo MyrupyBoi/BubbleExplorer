@@ -155,6 +155,17 @@ export interface ActionResult {
   error?: string;
 }
 
+export type ClipboardMode = 'copy' | 'cut';
+
+export interface ClipboardFiles {
+  paths: string[];
+  mode: ClipboardMode;
+  /** There is a picture instead, which can be pasted as a new file. */
+  hasImage: boolean;
+  /** Changes whenever the clipboard does. */
+  token: number;
+}
+
 export interface OpenFileResult extends ActionResult {
   /** Set instead of opening anything when the item is a folder or a shortcut to one. */
   navigateTo?: string;
@@ -360,4 +371,13 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  pasteClipboardImage: (destDir: string) => Promise<TransferResult>;
+  clearClipboardFiles: (token: number) => Promise<void>;
+  writeClipboardFiles: (paths: string[], mode: ClipboardMode) => Promise<ClipboardFiles>;
+  readClipboardFiles: () => Promise<ClipboardFiles>;
+  saveNewFile: (destDir: string, name: string, bytes: Uint8Array) => Promise<TransferResult>;
+  /** The path behind a dropped `File`, or an empty string if it is not a file on disk. */
+  getPathForFile: (file: File) => string;
+  /** Hands a drag over to the system. Resolves when it has ended. */
+  startDrag: (paths: string[]) => Promise<void>;
 }

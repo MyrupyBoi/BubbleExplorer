@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   BubbleApi,
+  ClipboardMode,
   ConflictPolicy,
   ConflictResolutions,
   ListDirectoryOptions,
@@ -10,7 +11,7 @@ import type {
 
 /** Methods that push events instead of answering a request. They do nothing in a browser. */
 type EventMethod = 'onDirectoryChanged' | 'onOpenTargets' | 'onSettingsChanged';
-type InvokeMethod = Exclude<keyof BubbleApi, EventMethod>;
+type InvokeMethod = Exclude<keyof BubbleApi, EventMethod | 'getPathForFile'>;
 
 function getElectronApi(): BubbleApi | undefined {
   if (typeof window === 'undefined') {
@@ -149,4 +150,11 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  pasteClipboardImage: (destDir: string) => invoke('pasteClipboardImage', destDir),
+  clearClipboardFiles: (token: number) => invoke('clearClipboardFiles', token),
+  writeClipboardFiles: (paths: string[], mode: ClipboardMode) => invoke('writeClipboardFiles', paths, mode),
+  readClipboardFiles: () => invoke('readClipboardFiles'),
+  saveNewFile: (destDir: string, name: string, bytes: Uint8Array) => invoke('saveNewFile', destDir, name, bytes),
+  getPathForFile: (file: File) => getElectronApi()?.getPathForFile(file) ?? '',
+  startDrag: (paths: string[]) => invoke('startDrag', paths),
 };

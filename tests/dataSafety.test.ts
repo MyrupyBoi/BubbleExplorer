@@ -39,6 +39,8 @@ describe('data safety', () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bubble-data-safety-'));
     for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
     process.env.XDG_DATA_HOME = path.join(tempDir, '.xdg-data');
+    // These tests look inside the trash, so they need the one in the temporary folder.
+    process.env.BUBBLEEXPLORER_NO_HELPER = '1';
     process.env.XDG_CONFIG_HOME = path.join(tempDir, '.xdg-config');
     process.env.APPDATA = path.join(tempDir, '.appdata');
     trashDir = path.join(tempDir, '.xdg-data', 'Trash', 'files');

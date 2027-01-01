@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { trashItems, undoOperation } from '../electron/fsOperations';
+import { createFile, trashItems, undoOperation } from '../electron/fsOperations';
 import { listDrives } from '../electron/fsService';
 import { callHelper, callIsolatedHelper, hasHelper } from '../electron/nativeHelper';
 
@@ -99,7 +99,18 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
     }
   });
 
-  it('shares copied and cut files through the Windows clipboard', async () => {
+  it('undoing a new file sends it to the Recycle Bin, also when asked for by its short name', async () => {
+    const created = await createFile(dir, 'a rather long file name.txt', 'work');
+    const file = created.createdPaths[0];
+    const script = `(New-Object -ComObject Scripting.FileSystemObject).GetFile('${file}').ShortPath`;
+    const short = execFileSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' });
+    const undone = await undoOperation({ kind: 'create', paths: [short.trim()] });
+    expect(undone).toEqual({ ok: true });
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  // Replaces what is on the clipboard, so it stays off people's own machines.
+  it.runIf(process.env.CI)('shares copied and cut files through the Windows clipboard', async () => {
     const file = await write('clip ü.txt');
     interface Clip {
       sequence: number;

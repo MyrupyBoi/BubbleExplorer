@@ -28,6 +28,8 @@ interface ElectronShellLike {
 interface ElectronClipboardLike {
   writeText: (text: string) => void;
   readText: () => string;
+  availableFormats: () => string[];
+  readImage: () => { isEmpty: () => boolean; toPNG: () => Uint8Array };
 }
 
 interface ElectronMainModule {
@@ -393,4 +395,15 @@ export async function readClipboardText(): Promise<string> {
     return electron.clipboard.readText();
   }
   return fallbackClipboardText;
+}
+
+export function hasClipboardImage(): boolean {
+  const formats = getElectronMain()?.clipboard?.availableFormats() ?? [];
+  return formats.some((format) => format.startsWith('image/'));
+}
+
+/** The picture on the clipboard as PNG, or `null`. */
+export function readClipboardImage(): Uint8Array | null {
+  const image = getElectronMain()?.clipboard?.readImage();
+  return image && !image.isEmpty() ? image.toPNG() : null;
 }

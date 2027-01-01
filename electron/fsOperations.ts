@@ -214,6 +214,34 @@ export async function createFile(
   }
 }
 
+/** Writes a new file, picking a free name instead of ever replacing one. */
+export async function saveNewFile(
+  destDir: string,
+  name: string,
+  bytes: Uint8Array
+): Promise<TransferResult> {
+  const validation = validateEntryName(name);
+  if (!validation.ok) return { ok: false, error: validation.error, createdPaths: [] };
+  const dir = path.resolve(destDir);
+  let target = path.join(dir, name);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.writeFile(target, bytes, { flag: 'wx' });
+      return {
+        ok: true,
+        createdPaths: [target],
+        undoRecord: { kind: 'copy', createdPaths: [target] },
+      };
+    } catch (err) {
+      const taken = (err as NodeJS.ErrnoException).code === 'EEXIST';
+      if (!taken || attempt >= 20) {
+        return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
+      }
+      target = path.join(dir, await generateCopyName(dir, name));
+    }
+  }
+}
+
 export async function renameItem(targetPath: string, newName: string): Promise<TransferResult> {
   if (!targetPath || targetPath === THIS_PC_PATH) {
     return { ok: false, error: 'Cannot rename This PC.', createdPaths: [] };

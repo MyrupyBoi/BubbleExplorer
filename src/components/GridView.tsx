@@ -15,19 +15,15 @@ import {
 } from 'lucide-react';
 import { THIS_PC_PATH, type FsItem } from '../../shared/types';
 import {
-  BUBBLE_DRAG_MIME,
-  canDropPathsOnTarget,
   formatBytes,
   formatDateShort,
-  getActiveInternalDragPaths,
-  getDragPaths,
   getDriveUsageRatio,
   getFileIconCategory,
   getItemTypeLabel,
   isImageExtension,
-  parseDragPathsPayload,
-  setActiveInternalDragPaths,
 } from '../utils/sortAndFilter';
+import { useDropTargets } from '../hooks/useDropTargets';
+import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 
 export interface GridViewProps {
   items: FsItem[];
@@ -46,8 +42,7 @@ export interface GridViewProps {
   onOpenInNewTab: (item: FsItem) => void;
   onContextMenuItem: (item: FsItem, index: number, e: React.MouseEvent) => void;
   onContextMenuBackground: (e: React.MouseEvent) => void;
-  onDropOnFolder: (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => void;
-  onDropExternalFiles?: (files: FileList, destFolderPath: string) => void;
+  onDropItems?: DropHandler;
   onGoBack: () => void;
 }
 
@@ -212,90 +207,11 @@ export const GridView: React.FC<GridViewProps> = ({
   onOpenInNewTab,
   onContextMenuItem,
   onContextMenuBackground,
-  onDropOnFolder,
-  onDropExternalFiles,
+  onDropItems,
 }) => {
-  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const { activeKey: dropTargetPath, dropTarget } = useDropTargets(onDropItems);
   const isThisPc = currentPath === THIS_PC_PATH;
   const canDropOnStage = !isThisPc;
-
-  const handleDragStartItem = (item: FsItem, e: React.DragEvent) => {
-    if (item.kind === 'drive') {
-      e.preventDefault();
-      return;
-    }
-    const paths = getDragPaths(item, selectedPaths);
-    e.dataTransfer.setData(BUBBLE_DRAG_MIME, JSON.stringify(paths));
-    e.dataTransfer.setData('text/plain', paths.join('\n'));
-    e.dataTransfer.effectAllowed = 'copyMove';
-    setActiveInternalDragPaths(paths);
-  };
-
-  const handleDragEndItem = () => {
-    setActiveInternalDragPaths([]);
-    setDropTargetPath(null);
-  };
-
-  const handleTargetDragOver = (destPath: string, e: React.DragEvent, stopBubble = true) => {
-    if (!destPath || destPath === THIS_PC_PATH) return;
-    const types = e.dataTransfer.types;
-    const hasBubble = types.includes(BUBBLE_DRAG_MIME);
-    const hasFiles = types.includes('Files');
-
-    if (hasBubble) {
-      const activePaths = getActiveInternalDragPaths();
-      if (activePaths.length > 0 && !canDropPathsOnTarget(activePaths, destPath)) {
-        e.dataTransfer.dropEffect = 'none';
-        if (dropTargetPath === destPath) setDropTargetPath(null);
-        return;
-      }
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
-      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
-      return;
-    }
-
-    if (hasFiles && onDropExternalFiles) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      e.dataTransfer.dropEffect = 'copy';
-      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
-    }
-  };
-
-  const handleTargetDragLeave = (destPath: string, e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && e.currentTarget.contains(related)) return;
-    if (dropTargetPath === destPath) {
-      setDropTargetPath(null);
-    }
-  };
-
-  const handleTargetDrop = (destPath: string, e: React.DragEvent, stopBubble = true) => {
-    if (!destPath || destPath === THIS_PC_PATH) return;
-    const raw = e.dataTransfer.getData(BUBBLE_DRAG_MIME);
-    const hasBubble = Boolean(raw) || e.dataTransfer.types.includes(BUBBLE_DRAG_MIME);
-
-    if (hasBubble) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      setDropTargetPath(null);
-      setActiveInternalDragPaths([]);
-      const sourcePaths = parseDragPathsPayload(raw);
-      if (sourcePaths && canDropPathsOnTarget(sourcePaths, destPath)) {
-        onDropOnFolder(sourcePaths, destPath, e.ctrlKey ? 'copy' : 'move');
-      }
-      return;
-    }
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDropExternalFiles) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      setDropTargetPath(null);
-      onDropExternalFiles(e.dataTransfer.files, destPath);
-    }
-  };
 
   return (
     <main
@@ -304,15 +220,7 @@ export const GridView: React.FC<GridViewProps> = ({
         e.preventDefault();
         onContextMenuBackground(e);
       }}
-      onDragOver={(e) => {
-        if (canDropOnStage) handleTargetDragOver(currentPath, e, false);
-      }}
-      onDragLeave={(e) => {
-        if (canDropOnStage) handleTargetDragLeave(currentPath, e);
-      }}
-      onDrop={(e) => {
-        if (canDropOnStage) handleTargetDrop(currentPath, e, false);
-      }}
+      {...dropTarget(canDropOnStage ? currentPath : null, { isBackground: true })}
     >
       <div className="ambient-glow" aria-hidden="true" />
 
@@ -366,17 +274,9 @@ export const GridView: React.FC<GridViewProps> = ({
                   e.stopPropagation();
                   onContextMenuItem(item, index, e);
                 }}
-                onDragStart={(e) => handleDragStartItem(item, e)}
-                onDragEnd={handleDragEndItem}
-                onDragOver={(e) => {
-                  if (isContainer) handleTargetDragOver(item.path, e);
-                }}
-                onDragLeave={(e) => {
-                  if (isContainer) handleTargetDragLeave(item.path, e);
-                }}
-                onDrop={(e) => {
-                  if (isContainer) handleTargetDrop(item.path, e);
-                }}
+                onDragStart={(e) => startItemDrag(item, selectedPaths, e)}
+                onDragEnd={endItemDrag}
+                {...dropTarget(isContainer ? item.path : null)}
               >
                 <button
                   type="button"

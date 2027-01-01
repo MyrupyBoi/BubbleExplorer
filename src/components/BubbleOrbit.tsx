@@ -17,18 +17,14 @@ import {
 import { THIS_PC_PATH, type AnimationSpeed, type FsItem } from '../../shared/types';
 import { computeOrbitSlots, getBubblePurpleTint } from '../utils/orbitLayout';
 import {
-  BUBBLE_DRAG_MIME,
-  canDropPathsOnTarget,
   formatBytes,
   formatDateShort,
-  getActiveInternalDragPaths,
-  getDragPaths,
   getDriveUsageRatio,
   getFileIconCategory,
   getItemTypeLabel,
-  parseDragPathsPayload,
-  setActiveInternalDragPaths,
 } from '../utils/sortAndFilter';
+import { useDropTargets } from '../hooks/useDropTargets';
+import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 import { useOrbitRing } from '../hooks/useOrbitRing';
 import type { TransitionDirection } from '../hooks/useDirectory';
 
@@ -61,8 +57,7 @@ export interface BubbleOrbitProps {
   onOpenInNewTab?: (item: FsItem) => void;
   onContextMenuItem?: (item: FsItem, index: number, e: React.MouseEvent) => void;
   onContextMenuBackground?: (e: React.MouseEvent) => void;
-  onDropOnFolder?: (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => void;
-  onDropExternalFiles?: (files: FileList, destFolderPath: string) => void;
+  onDropItems?: DropHandler;
   onGoBack: () => void;
 }
 
@@ -142,15 +137,14 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   onOpenInNewTab,
   onContextMenuItem,
   onContextMenuBackground,
-  onDropOnFolder,
-  onDropExternalFiles,
+  onDropItems,
   onGoBack,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   // The ring rolls after the first click of a double-click, so remember what was clicked.
   const doubleClickItemRef = useRef<FsItem | null>(null);
   const [stageSize, setStageSize] = useState({ width: 1080, height: 620 });
-  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const { activeKey: dropTargetPath, dropTarget } = useDropTargets(onDropItems);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -227,84 +221,6 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
     return `${count} ${count === 1 ? 'item' : 'items'}`;
   }, [error, loading, items.length, isThisPc]);
 
-  const handleDragStartItem = (item: FsItem, e: React.DragEvent) => {
-    if (item.kind === 'drive') {
-      e.preventDefault();
-      return;
-    }
-    const paths = getDragPaths(item, selectedPaths);
-    e.dataTransfer.setData(BUBBLE_DRAG_MIME, JSON.stringify(paths));
-    e.dataTransfer.setData('text/plain', paths.join('\n'));
-    e.dataTransfer.effectAllowed = 'copyMove';
-    setActiveInternalDragPaths(paths);
-  };
-
-  const handleDragEndItem = () => {
-    setActiveInternalDragPaths([]);
-    setDropTargetPath(null);
-  };
-
-  const handleTargetDragOver = (destPath: string, e: React.DragEvent, stopBubble = true) => {
-    if (!destPath || destPath === THIS_PC_PATH) return;
-    const types = e.dataTransfer.types;
-    const hasBubble = types.includes(BUBBLE_DRAG_MIME);
-    const hasFiles = types.includes('Files');
-
-    if (hasBubble) {
-      const activePaths = getActiveInternalDragPaths();
-      if (activePaths.length > 0 && !canDropPathsOnTarget(activePaths, destPath)) {
-        e.dataTransfer.dropEffect = 'none';
-        if (dropTargetPath === destPath) setDropTargetPath(null);
-        return;
-      }
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
-      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
-      return;
-    }
-
-    if (hasFiles && onDropExternalFiles) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      e.dataTransfer.dropEffect = 'copy';
-      if (dropTargetPath !== destPath) setDropTargetPath(destPath);
-    }
-  };
-
-  const handleTargetDragLeave = (destPath: string, e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && e.currentTarget.contains(related)) return;
-    if (dropTargetPath === destPath) {
-      setDropTargetPath(null);
-    }
-  };
-
-  const handleTargetDrop = (destPath: string, e: React.DragEvent, stopBubble = true) => {
-    if (!destPath || destPath === THIS_PC_PATH) return;
-    const raw = e.dataTransfer.getData(BUBBLE_DRAG_MIME);
-    const hasBubble = Boolean(raw) || e.dataTransfer.types.includes(BUBBLE_DRAG_MIME);
-
-    if (hasBubble) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      setDropTargetPath(null);
-      setActiveInternalDragPaths([]);
-      const sourcePaths = parseDragPathsPayload(raw);
-      if (sourcePaths && canDropPathsOnTarget(sourcePaths, destPath)) {
-        onDropOnFolder?.(sourcePaths, destPath, e.ctrlKey ? 'copy' : 'move');
-      }
-      return;
-    }
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDropExternalFiles) {
-      e.preventDefault();
-      if (stopBubble) e.stopPropagation();
-      setDropTargetPath(null);
-      onDropExternalFiles(e.dataTransfer.files, destPath);
-    }
-  };
-
   return (
     <main
       ref={stageRef}
@@ -314,15 +230,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
         e.preventDefault();
         onContextMenuBackground(e);
       }}
-      onDragOver={(e) => {
-        if (canDropOnStage) handleTargetDragOver(currentPath, e, false);
-      }}
-      onDragLeave={(e) => {
-        if (canDropOnStage) handleTargetDragLeave(currentPath, e);
-      }}
-      onDrop={(e) => {
-        if (canDropOnStage) handleTargetDrop(currentPath, e, false);
-      }}
+      {...dropTarget(canDropOnStage ? currentPath : null, { isBackground: true })}
     >
       <div className="ambient-glow" aria-hidden="true" />
       <div className="ambient-glow secondary" aria-hidden="true" />
@@ -428,15 +336,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             e.stopPropagation();
             onContextMenuBackground(e);
           }}
-          onDragOver={(e) => {
-            if (canDropOnParent && parentPath) handleTargetDragOver(parentPath, e);
-          }}
-          onDragLeave={(e) => {
-            if (canDropOnParent && parentPath) handleTargetDragLeave(parentPath, e);
-          }}
-          onDrop={(e) => {
-            if (canDropOnParent && parentPath) handleTargetDrop(parentPath, e);
-          }}
+          {...dropTarget(canDropOnParent ? parentPath : null)}
           disabled={!parentPath}
           aria-label={isThisPc ? 'This PC root bubble' : `${currentDisplayName}, click to go up`}
           data-tooltip={isThisPc ? 'This PC' : currentPath}
@@ -548,17 +448,9 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                   if (!isSelected) ring.rotateTo(slot.virtualIndex);
                   onContextMenuItem(item, slot.itemIndex, e);
                 }}
-                onDragStart={(e) => handleDragStartItem(item, e)}
-                onDragEnd={handleDragEndItem}
-                onDragOver={(e) => {
-                  if (isContainer) handleTargetDragOver(item.path, e);
-                }}
-                onDragLeave={(e) => {
-                  if (isContainer) handleTargetDragLeave(item.path, e);
-                }}
-                onDrop={(e) => {
-                  if (isContainer) handleTargetDrop(item.path, e);
-                }}
+                onDragStart={(e) => startItemDrag(item, selectedPaths, e)}
+                onDragEnd={endItemDrag}
+                {...dropTarget(isContainer ? item.path : null)}
               >
                 {isFocused ? (
                   <div className="bubble-card-content">

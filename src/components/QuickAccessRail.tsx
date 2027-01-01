@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Clock,
   Cpu,
@@ -16,9 +16,9 @@ import {
 } from 'lucide-react';
 import type { BreadcrumbItem, KnownFolderEntry } from '../../shared/types';
 import { THIS_PC_PATH } from '../../shared/types';
+import { useDropTargets } from '../hooks/useDropTargets';
+import type { DropHandler } from '../utils/dragAndDrop';
 import { tooltipProps } from './Tooltip';
-
-const BUBBLE_DRAG_MIME = 'application/x-bubble-paths';
 
 export interface QuickAccessRailProps {
   knownFolders: KnownFolderEntry[];
@@ -36,36 +36,11 @@ export interface QuickAccessRailProps {
     source: 'known' | 'pinned' | 'recent',
     e: React.MouseEvent
   ) => void;
-  onDropOnFolder: (sourcePaths: string[], destFolderPath: string, mode: 'move' | 'copy') => void;
+  onDropItems: DropHandler;
 }
 
 function normalizePathKey(p: string): string {
   return p.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-function hasBubbleDragData(e: React.DragEvent): boolean {
-  return Array.from(e.dataTransfer.types).includes(BUBBLE_DRAG_MIME);
-}
-
-function parseDraggedPaths(e: React.DragEvent): string[] | null {
-  try {
-    const raw = e.dataTransfer.getData(BUBBLE_DRAG_MIME);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    const paths = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
-    return paths.length > 0 ? paths : null;
-  } catch {
-    return null;
-  }
-}
-
-function isInvalidSelfDrop(sourcePaths: string[], destPath: string): boolean {
-  const destKey = normalizePathKey(destPath);
-  return sourcePaths.some((src) => {
-    const srcKey = normalizePathKey(src);
-    return destKey === srcKey || destKey.startsWith(`${srcKey}/`);
-  });
 }
 
 function renderKnownIcon(icon: KnownFolderEntry['icon']): React.ReactNode {
@@ -105,38 +80,15 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
   onPinCurrent,
   onUnpinFolder,
   onContextMenuFolder,
-  onDropOnFolder,
+  onDropItems,
 }) => {
-  const [dragKey, setDragKey] = useState<string | null>(null);
+  const { activeKey: dragKey, dropTarget } = useDropTargets(onDropItems);
   const currentKey = normalizePathKey(currentPath);
   const canPinCurrent = currentPath !== THIS_PC_PATH && !isCurrentPinned;
   const pinnedKeys = new Set(pinnedFolders.map((folder) => normalizePathKey(folder.path)));
   const visibleRecentFolders = recentFolders.filter(
     (folder) => !pinnedKeys.has(normalizePathKey(folder.path))
   );
-
-  const makeDropHandlers = (key: string, destPath: string, allowDrop: boolean) => ({
-    onDragOver: (e: React.DragEvent) => {
-      if (!allowDrop || !hasBubbleDragData(e)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-      setDragKey(key);
-    },
-    onDragLeave: (e: React.DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-        setDragKey((prev) => (prev === key ? null : prev));
-      }
-    },
-    onDrop: (e: React.DragEvent) => {
-      setDragKey((prev) => (prev === key ? null : prev));
-      if (!allowDrop) return;
-      const sourcePaths = parseDraggedPaths(e);
-      if (!sourcePaths || isInvalidSelfDrop(sourcePaths, destPath)) return;
-      e.preventDefault();
-      const mode = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-      onDropOnFolder(sourcePaths, destPath, mode);
-    },
-  });
 
   return (
     <aside className="quick-access-rail" aria-label="Quick access sidebar">
@@ -159,7 +111,7 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
                 ? 'Open system Recycle Bin'
                 : isRoot
                   ? 'System drives · Middle-click to open in new tab'
-                  : `${entry.path} · Middle-click to open in new tab · Drop items to move · Ctrl+drop to copy`;
+                  : `${entry.path} · Middle-click to open in new tab · Drop items here`;
 
               return (
                 <li key={entry.id}>
@@ -184,7 +136,7 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
                         onContextMenuFolder({ label: entry.label, path: entry.path }, 'known', e);
                       }
                     }}
-                    {...makeDropHandlers(key, entry.path, allowDrop)}
+                    {...dropTarget(allowDrop ? entry.path : null, { key })}
                     {...tooltipProps(entry.label, undefined, detail, 'right')}
                   >
                     <span className="qa-item-icon">{renderKnownIcon(entry.icon)}</span>
@@ -250,11 +202,11 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
                           onContextMenuFolder(folder, 'pinned', e);
                         }
                       }}
-                      {...makeDropHandlers(key, folder.path, true)}
+                      {...dropTarget(folder.path, { key })}
                       {...tooltipProps(
                         folder.label,
                         undefined,
-                        `${folder.path} · Middle-click to open in new tab · Drop items to move · Ctrl+drop to copy`,
+                        `${folder.path} · Middle-click to open in new tab · Drop items here`,
                         'right'
                       )}
                     >
@@ -326,11 +278,11 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
                           onContextMenuFolder(folder, 'recent', e);
                         }
                       }}
-                      {...makeDropHandlers(key, folder.path, true)}
+                      {...dropTarget(folder.path, { key })}
                       {...tooltipProps(
                         folder.label,
                         undefined,
-                        `${folder.path} · Middle-click to open in new tab · Drop items to move · Ctrl+drop to copy`,
+                        `${folder.path} · Middle-click to open in new tab · Drop items here`,
                         'right'
                       )}
                     >

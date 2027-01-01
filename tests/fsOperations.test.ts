@@ -33,6 +33,8 @@ describe('fsOperations', () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bubble-fs-ops-'));
     savedXdgDataHome = process.env.XDG_DATA_HOME;
     process.env.XDG_DATA_HOME = path.join(tempDir, '.xdg-data');
+    // These tests look inside the trash, so they need the one in the temporary folder.
+    process.env.BUBBLEEXPLORER_NO_HELPER = '1';
   });
 
   afterEach(async () => {

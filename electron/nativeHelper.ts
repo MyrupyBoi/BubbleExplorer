@@ -83,8 +83,9 @@ export function getHelperPath(): string | null {
   return helperPath;
 }
 
+/** `BUBBLEEXPLORER_NO_HELPER=1` turns it off, to test or diagnose the app without it. */
 export function hasHelper(): boolean {
-  return getHelperPath() !== null;
+  return process.env.BUBBLEEXPLORER_NO_HELPER !== '1' && getHelperPath() !== null;
 }
 
 class HelperProcess {
@@ -188,7 +189,7 @@ class HelperProcess {
 let shared: HelperProcess | null = null;
 
 function requireHelper(): string {
-  const exe = getHelperPath();
+  const exe = hasHelper() ? getHelperPath() : null;
   if (!exe) throw new HelperError('This needs the installed Windows app.');
   return exe;
 }

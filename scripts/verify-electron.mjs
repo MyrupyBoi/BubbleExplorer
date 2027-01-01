@@ -138,6 +138,59 @@ try {
     });
     await until(async () => (await other.locator('.status-bar').count()) === 0, 'synced settings');
   });
+
+  await check('files copied in one window can be pasted in another', async () => {
+    const [page, other] = app.windows();
+    await page.evaluate((file) => window.bubbleApi.writeClipboardFiles([file], 'copy'), path.join(first, 'aaa.txt'));
+    await other.bringToFront();
+    await other.keyboard.press('Control+v');
+    await until(() => fs.existsSync(path.join(second, 'aaa.txt')), 'the pasted file');
+    assert.ok(fs.existsSync(path.join(first, 'aaa.txt')), 'a copy keeps the original');
+    await page.evaluate((file) => window.bubbleApi.writeClipboardFiles([file], 'cut'), path.join(first, 'focus me.txt'));
+    await other.keyboard.press('Control+v');
+    await until(() => fs.existsSync(path.join(second, 'focus me.txt')), 'the moved file');
+    await until(async () => (await page.evaluate(() => window.bubbleApi.readClipboardFiles())).paths.length === 0, 'an empty clipboard after the move');
+    assert.ok(!fs.existsSync(path.join(first, 'focus me.txt')));
+  });
+
+  await check('a copied picture is pasted as a new file', async () => {
+    const other = app.windows()[1];
+    await app.evaluate(({ clipboard, nativeImage }) => {
+      clipboard.writeImage(nativeImage.createFromBuffer(Buffer.alloc(16 * 16 * 4, 200), { width: 16, height: 16 }));
+    });
+    await other.keyboard.press('Control+v');
+    await until(() => fs.existsSync(path.join(second, 'Pasted image.png')), 'the image file');
+    await other.keyboard.press('Control+v');
+    await until(() => fs.existsSync(path.join(second, 'Pasted image - Copy.png')), 'a second image');
+  });
+
+  await check('files dropped from other programs are copied into the folder', async () => {
+    const other = app.windows()[1];
+    const dropped = path.join(makeDir('elsewhere'), 'dropped ü.txt');
+    fs.writeFileSync(dropped, 'dropped');
+    // Puts a real file behind the page's File object, as a system drag does.
+    const input = await other.evaluateHandle(() => {
+      const el = Object.assign(document.createElement('input'), { type: 'file' });
+      document.body.append(el);
+      return el;
+    });
+    await input.setInputFiles(dropped);
+    await other.evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(el.files[0]);
+      data.items.add(new File(['from the web'], 'web.txt'));
+      data.effectAllowed = 'copy';
+      const stage = document.querySelector('.orbit-stage');
+      for (const type of ['dragover', 'drop']) {
+        stage.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+      }
+      el.remove();
+    }, input);
+    await until(() => fs.existsSync(path.join(second, 'dropped ü.txt')), 'the dropped file');
+    await until(() => fs.existsSync(path.join(second, 'web.txt')), 'the dropped contents');
+    assert.equal(fs.readFileSync(path.join(second, 'web.txt'), 'utf8'), 'from the web');
+    assert.ok(fs.existsSync(dropped), 'the original stays');
+  });
   await app.close();
 
   await check('a cold launch with a folder opens only that folder', async () => {

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type {
+  ClipboardMode,
   AppSettings,
   ConflictPolicy,
   ConflictResolutions,
@@ -40,6 +41,12 @@ import {
   openTerminal,
   openWithDialog,
 } from './electron/ideService';
+import {
+  clearClipboardFiles,
+  pasteClipboardImage,
+  readClipboardFiles,
+  writeClipboardFiles,
+} from './electron/fileClipboard';
 import { getUserDataPath, writeClipboardText } from './electron/platformShell';
 import { disposeStaleBackups } from './electron/replacedBackups';
 import { searchDirectory } from './electron/searchService';
@@ -174,6 +181,13 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    pasteClipboardImage: (args) => pasteClipboardImage(args[0] as string),
+    clearClipboardFiles: (args) => clearClipboardFiles(args[0] as number),
+    writeClipboardFiles: (args) =>
+      writeClipboardFiles(args[0] as string[], args[1] as ClipboardMode),
+    readClipboardFiles: () => readClipboardFiles(),
+    saveNewFile: () => ({ ok: false, error: 'This needs the desktop app.', createdPaths: [] }),
+    startDrag: () => undefined,
     getFileManagerStatus: () => ({ supported: false, state: 'off' }),
     setFileManagerEnabled: () => ({
       ok: false,
