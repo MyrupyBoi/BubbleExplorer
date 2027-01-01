@@ -60,8 +60,8 @@ const api: BubbleApi = {
   undoOperation: (record: UndoRecord) => ipcRenderer.invoke('fs:undo', record),
   compressToZip: (sourcePaths: string[], destZipPath?: string) =>
     ipcRenderer.invoke('fs:compressZip', sourcePaths, destZipPath),
-  extractZip: (zipPath: string, destDir?: string) =>
-    ipcRenderer.invoke('fs:extractZip', zipPath, destDir),
+  extractZip: (zipPath: string, destDir?: string, only?: string[]) =>
+    ipcRenderer.invoke('fs:extractZip', zipPath, destDir, only),
   readFilePreview: (targetPath: string) => ipcRenderer.invoke('fs:preview', targetPath),
   getItemProperties: (targetPath: string) => ipcRenderer.invoke('fs:properties', targetPath),
   computeChecksum: (filePath: string) => ipcRenderer.invoke('fs:checksum', filePath),
@@ -80,6 +80,8 @@ const api: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('settings:changed', callback),
   getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
   setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
+  listArchive: (zipPath: string) => ipcRenderer.invoke('fs:listArchive', zipPath),
+  openArchiveEntry: (zipPath: string, entryPath: string) => ipcRenderer.invoke('fs:openArchiveEntry', zipPath, entryPath),
   onJobsChanged: (callback) => subscribe('jobs:changed', callback),
   controlJob: (id: number, action: JobAction) => ipcRenderer.invoke('jobs:control', id, action),
   runElevated: (request: ElevatedRequest) => ipcRenderer.invoke('fs:elevated', request),

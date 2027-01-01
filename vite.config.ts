@@ -13,7 +13,7 @@ import type {
   SearchQueryOptions,
   UndoRecord,
 } from './shared/types';
-import { compressToZip, extractZip, listZipEntries } from './electron/archiveService';
+import { compressToZip, extractZip, listArchive, listZipEntries } from './electron/archiveService';
 import {
   copyItems,
   createFile,
@@ -173,9 +173,13 @@ function createBubbleDevApiPlugin(): Plugin {
       runJob('delete', 'Permanently deleting', (job) => deleteItemsPermanent(args[0] as string[], job)),
     undoOperation: (args) => undoOperation(args[0] as UndoRecord),
     compressToZip: (args) =>
-      compressToZip(args[0] as string[], args[1] as string | undefined),
+      runJob('compress', 'Compressing', (job) =>
+        compressToZip(args[0] as string[], args[1] as string | undefined, job)
+      ),
     extractZip: (args) =>
-      extractZip(args[0] as string, args[1] as string | undefined),
+      runJob('extract', 'Extracting', (job) =>
+        extractZip(args[0] as string, args[1] as string | undefined, job, args[2] as string[] | undefined)
+      ),
     readFilePreview: (args) => readFilePreview(args[0] as string, listZipEntries),
     getItemProperties: (args) => getItemProperties(args[0] as string),
     computeChecksum: (args) => computeChecksum(args[0] as string),
@@ -198,6 +202,8 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    listArchive: (args) => listArchive(args[0] as string),
+    openArchiveEntry: () => NEEDS_DESKTOP_APP,
     listJobs: () => jobs.list(),
     controlJob: (args) => jobs.control(args[0] as number, args[1] as JobAction),
     runElevated: () => NEEDS_DESKTOP_APP,

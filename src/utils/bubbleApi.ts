@@ -162,7 +162,8 @@ export const bubbleApi: BubbleApi = {
   undoOperation: (record: UndoRecord) => invoke('undoOperation', record),
   compressToZip: (sourcePaths: string[], destZipPath?: string) =>
     invoke('compressToZip', sourcePaths, destZipPath),
-  extractZip: (zipPath: string, destDir?: string) => invoke('extractZip', zipPath, destDir),
+  extractZip: (zipPath: string, destDir?: string, only?: string[]) =>
+    invoke('extractZip', zipPath, destDir, only),
   readFilePreview: (targetPath: string) => invoke('readFilePreview', targetPath),
   getItemProperties: (targetPath: string) => invoke('getItemProperties', targetPath),
   computeChecksum: (filePath: string) => invoke('computeChecksum', filePath),
@@ -181,6 +182,8 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  listArchive: (zipPath: string) => invoke('listArchive', zipPath),
+  openArchiveEntry: (zipPath: string, entryPath: string) => invoke('openArchiveEntry', zipPath, entryPath),
   onJobsChanged: (callback) => {
     if (isElectronRenderer()) return subscribe('onJobsChanged', callback);
     devJobListeners.add(callback);

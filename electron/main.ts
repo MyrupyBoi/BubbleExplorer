@@ -25,7 +25,14 @@ import {
   type ShellVerb,
   type UndoRecord,
 } from '../shared/types';
-import { compressToZip, extractZip, listZipEntries } from './archiveService';
+import {
+  cleanArchiveCopies,
+  compressToZip,
+  extractZip,
+  listArchive,
+  listZipEntries,
+  openArchiveEntry,
+} from './archiveService';
 import {
   clearClipboardFiles,
   pasteClipboardImage,
@@ -454,6 +461,12 @@ function registerIpcHandlers(): void {
     jobs.control(id, action, event.sender.id)
   );
 
+  ipcMain.handle('fs:openArchiveEntry', (_event, zipPath: string, entryPath: string) =>
+    openArchiveEntry(zipPath, entryPath)
+  );
+
+  ipcMain.handle('fs:listArchive', (_event, zipPath: string) => listArchive(zipPath));
+
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 
   ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
@@ -518,12 +531,16 @@ function registerIpcHandlers(): void {
     runJob(event, 'undo', 'Undoing', (job) => undoOperation(record, job))
   );
 
-  ipcMain.handle('fs:compressZip', (_event, sourcePaths: string[], destZipPath?: string) =>
-    compressToZip(sourcePaths, destZipPath)
+  ipcMain.handle('fs:compressZip', (event, sourcePaths: string[], destZipPath?: string) =>
+    runJob(event, 'compress', `Compressing ${describeItems(sourcePaths)}`, (job) =>
+      compressToZip(sourcePaths, destZipPath, job)
+    )
   );
 
-  ipcMain.handle('fs:extractZip', (_event, zipPath: string, destDir?: string) =>
-    extractZip(zipPath, destDir)
+  ipcMain.handle('fs:extractZip', (event, zipPath: string, destDir?: string, only?: string[]) =>
+    runJob(event, 'extract', `Extracting ${describeItems([zipPath])}`, (job) =>
+      extractZip(zipPath, destDir, job, only)
+    )
   );
 
   ipcMain.handle('fs:preview', (_event, targetPath: string) =>
@@ -580,6 +597,7 @@ async function start(): Promise<void> {
   app.on('activate', () => {
     if (windows.size === 0) createWindow();
   });
+  void cleanArchiveCopies();
   void disposeStaleBackups().catch(() => {});
   if (!loaded.existed) void chooseFirstIde().catch(() => {});
 }

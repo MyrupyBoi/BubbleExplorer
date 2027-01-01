@@ -254,6 +254,16 @@ export interface TrashResult extends ActionResult {
   undoRecord?: UndoRecord;
 }
 
+export interface ArchiveEntry {
+  path: string;
+  sizeBytes: number;
+  isDirectory: boolean;
+}
+
+export interface ArchiveListing extends ActionResult {
+  entries: ArchiveEntry[];
+}
+
 export type JobKind = 'copy' | 'move' | 'duplicate' | 'trash' | 'delete' | 'undo' | 'compress' | 'extract';
 
 /** `elevate` continues with the Windows administrator prompt. */
@@ -334,7 +344,7 @@ export interface FilePreviewData {
   truncated?: boolean;
   dataUrl?: string;
   mimeType?: string;
-  archiveEntries?: Array<{ path: string; sizeBytes: number; isDirectory: boolean }>;
+  archiveEntries?: ArchiveEntry[];
   childCount?: number;
   error?: string;
 }
@@ -408,7 +418,7 @@ export interface BubbleApi {
   deleteItemsPermanent: (targetPaths: string[]) => Promise<ActionResult>;
   undoOperation: (record: UndoRecord) => Promise<UndoResult>;
   compressToZip: (sourcePaths: string[], destZipPath?: string) => Promise<TransferResult>;
-  extractZip: (zipPath: string, destDir?: string) => Promise<TransferResult>;
+  extractZip: (zipPath: string, destDir?: string, only?: string[]) => Promise<TransferResult>;
   readFilePreview: (targetPath: string) => Promise<FilePreviewData>;
   getItemProperties: (
     targetPath: string
@@ -431,6 +441,8 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  listArchive: (zipPath: string) => Promise<ArchiveListing>;
+  openArchiveEntry: (zipPath: string, entryPath: string) => Promise<ActionResult>;
   /** The long operations of this window, whenever something about them changes. */
   onJobsChanged: (callback: (jobs: JobStatus[]) => void) => () => void;
   controlJob: (id: number, action: JobAction) => Promise<void>;
