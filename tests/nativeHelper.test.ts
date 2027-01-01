@@ -206,8 +206,18 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
       }
       throw new Error(`Timed out waiting for ${what}`);
     };
-    const helperTitles = (): string =>
-      powershell('(Get-Process bubble-helper -ErrorAction SilentlyContinue).MainWindowTitle');
+    /** Titles of visible windows containing `text`. Get-Process misses windows that have an owner. */
+    const windowTitles = (text: string, close = false): string =>
+      powershell(`Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices;
+        public static class W { delegate bool P(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+        public static string Find(string text, bool close) { var all = ""; EnumWindows((h, l) => { var s = new StringBuilder(300);
+          GetWindowText(h, s, 300); if (IsWindowVisible(h) && s.ToString().Contains(text)) { all += s + ";"; if (close) PostMessage(h, 16, IntPtr.Zero, IntPtr.Zero); }
+          return true; }, IntPtr.Zero); return all; } }'
+        [W]::Find('${text}', $${close})`).trim();
 
     it('shows the Windows menu and reports that it was closed', async () => {
       const file = await write('menu.txt');
@@ -225,9 +235,9 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
     it('opens the Windows Properties dialog and stays until it is closed', async () => {
       const file = await write('props file.txt');
       expect(await callIsolatedHelper('verb', { paths: [file], verb: 'properties' })).toBe(true);
-      await until(() => helperTitles().includes('props file'), 'the dialog');
-      powershell('Get-Process bubble-helper | ForEach-Object { [void]$_.CloseMainWindow() }');
-      await until(() => !helperTitles().includes('props file'), 'the dialog to close');
+      await until(() => windowTitles('props file') !== '', 'the dialog');
+      windowTitles('props file', true);
+      await until(() => windowTitles('props file') === '', 'the dialog to close');
     }, 60_000);
   });
 });

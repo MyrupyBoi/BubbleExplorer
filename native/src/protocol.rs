@@ -91,7 +91,6 @@ fn dispatch(cmd: &str, args: &Value, ctx: &Context) -> Result<Option<Value>, Fai
             return Ok(None);
         }
         "shellWindow" => shell_window::wait_for_selection(args, ctx)?,
-        "shellProbe" => shell_window::probe(args)?,
         _ => return Err(Failure::new(format!("Unknown command: {cmd}"))),
     };
     Ok(Some(data))

@@ -53,7 +53,10 @@ describe('jobs', () => {
 
   it('cancels in the middle of a large file, leaving no partial file and the source intact', async () => {
     await fs.writeFile(at('from', 'small.txt'), 'small');
-    await fs.writeFile(at('from', 'big.bin'), Buffer.alloc(40 * MB, 7));
+    // Windows copies so fast that a smaller file could be finished before the cancel arrives.
+    const size = process.platform === 'win32' ? 3072 * MB : 40 * MB;
+    await fs.writeFile(at('from', 'big.bin'), '');
+    await fs.truncate(at('from', 'big.bin'), size);
     const running = copy(['small.txt', 'big.bin'], (job) => {
       const original = job.onBytes;
       job.onBytes = (delta) => {
@@ -64,7 +67,7 @@ describe('jobs', () => {
     const result = await running;
     expect(result).toMatchObject({ ok: false, cancelled: true });
     expect(await fs.readdir(at('to'))).toEqual(['small.txt']);
-    expect((await fs.stat(at('from', 'big.bin'))).size).toBe(40 * MB);
+    expect((await fs.stat(at('from', 'big.bin'))).size).toBe(size);
     // What had been finished can still be undone.
     expect(result.undoRecord).toEqual({ kind: 'copy', createdPaths: [at('to', 'small.txt')] });
   });
