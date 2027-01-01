@@ -520,19 +520,7 @@ textarea:focus-visible {
   padding: 0;
   cursor: pointer;
   will-change: transform, opacity;
-  transition:
-    transform 340ms var(--orbit-spring),
-    opacity 260ms ease,
-    filter 200ms ease,
-    visibility 260ms;
-}
-
-.speed-fast .orbit-bubble {
-  transition-duration: 180ms, 150ms, 120ms, 150ms;
-}
-
-.speed-reduced .orbit-bubble {
-  transition-duration: 0ms;
+  /* No transform/opacity transition: useOrbitRing moves bubbles along the orbit every frame */
 }
 
 /* Scrolled above the parent: invisible, and not hoverable, clickable, or tabbable */
@@ -655,6 +643,26 @@ textarea:focus-visible {
     0 18px 46px rgba(0, 0, 0, 0.85),
     inset 0 1px 0 rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(18px);
+}
+
+/* The arriving orb opens into the pill as it reaches 6 o'clock */
+.orbit-stage:not(.speed-reduced) .orbit-bubble.is-focused .bubble-card-content {
+  animation: bubblePillIn 180ms var(--orbit-spring) both;
+}
+
+.orbit-stage.speed-fast .orbit-bubble.is-focused .bubble-card-content {
+  animation-duration: 100ms;
+}
+
+@keyframes bubblePillIn {
+  from {
+    opacity: 0.75;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .bubble-icon-wrap {

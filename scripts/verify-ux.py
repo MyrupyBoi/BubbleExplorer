@@ -135,6 +135,47 @@ def check_bubbles_hidden_above_parent(page: Page, context: str) -> None:
     assert not info["leaks"], f"[{context}] Bubbles still visible above the parent: {info['leaks']}"
 
 
+def check_ring_rolls_along_orbit(page: Page, wheel_delta: int, context: str) -> None:
+    """Scroll one notch and sample every frame: bubbles must follow the ellipse, never cut across it."""
+    page.mouse.move(640, 300)
+    page.evaluate(
+        """() => {
+            window.__ringFrames = [];
+            const until = performance.now() + 900;
+            const sample = () => {
+                const ring = document.querySelector('.orbit-ring-outer');
+                const rx = Number(ring.getAttribute('rx')), ry = Number(ring.getAttribute('ry'));
+                window.__ringFrames.push(Array.from(document.querySelectorAll('.orbit-bubble')).map(el => {
+                    const [, x, y] = el.style.transform.match(/translate\\(([-\\d.e]+)px, ([-\\d.e]+)px\\)/);
+                    return {
+                        x: x / rx, y: y / ry, focused: el.classList.contains('is-focused'),
+                        visible: getComputedStyle(el).visibility === 'visible', name: el.dataset.tooltip,
+                    };
+                }));
+                if (performance.now() < until) requestAnimationFrame(sample);
+            };
+            requestAnimationFrame(sample);
+        }"""
+    )
+    page.mouse.wheel(0, wheel_delta)
+    page.wait_for_timeout(1000)
+    frames = page.evaluate("() => window.__ringFrames")
+    for frame in frames:
+        for b in frame:
+            assert abs(b["x"] ** 2 + b["y"] ** 2 - 1) < 0.01, f"[{context}] Bubble left the ring: {b}"
+        assert any(b["visible"] and b["x"] < -0.2 for b in frame), f"[{context}] Left side empty: {frame}"
+        assert any(b["visible"] and b["x"] > 0.2 for b in frame), f"[{context}] Right side empty: {frame}"
+
+    first = next(b for b in frames[0] if b["focused"])
+    last = next(b for b in frames[-1] if b["focused"])
+    assert abs(last["x"]) < 0.01 and last["y"] > 0.99, f"[{context}] Focus did not settle at 6 o'clock: {last}"
+    assert first["name"] != last["name"], f"[{context}] Scrolling did not change the focused item"
+    # The newly focused bubble arrives from the right on scroll down, from the left on scroll up.
+    arriving = [b["x"] for f in frames for b in f if b["focused"] and abs(b["x"]) > 0.02 and b["name"] == last["name"]]
+    side = 1 if wheel_delta > 0 else -1
+    assert arriving and all(x * side > 0 for x in arriving), f"[{context}] Wrong arrival side: {arriving}"
+
+
 def navigate_via_address_bar(page: Page, path_str: str) -> None:
     page.keyboard.press("Control+l")
     inp = page.locator("input.address-input")
@@ -238,6 +279,17 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         check_no_native_titles(page, "This PC")
         maybe_shot(page, shots_dir, "01_this_pc_1280x820.png")
 
+        # This PC holds very few drives: they repeat around the ring and roll along it
+        drives = page.evaluate(
+            "() => new Set(Array.from(document.querySelectorAll('.orbit-bubble')).map(b => b.dataset.tooltip)).size"
+        )
+        assert 2 <= drives <= 4, f"Expected a small This PC listing to exercise looping, got {drives} drives"
+        assert page.locator(".orbit-bubble").count() == 10, "Small folders should fill the whole ring"
+        check_bubbles_hidden_above_parent(page, "This PC")
+        for delta in (120, 120, -120, -120, -120):
+            check_ring_rolls_along_orbit(page, delta, f"This PC wheel {delta}")
+        check_bubbles_hidden_above_parent(page, "This PC after scroll")
+
         # 2. Hover hints audit on main chrome
         check_tooltip_visible_and_clamped(page, ".titlebar-brand", "BubbleExplorer")
         check_tooltip_visible_and_clamped(page, "button.tab-new-btn", "New tab")
@@ -256,6 +308,15 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.mouse.wheel(0, -120)
         page.wait_for_timeout(500)
         maybe_shot(page, shots_dir, "02_sandbox_orbit_1280x820.png")
+
+        # Double-clicking a side bubble opens that bubble, even though the ring rolls after the first click
+        box = page.locator(".orbit-bubble:not(.is-focused)", has_text="Projects").first.bounding_box()
+        assert box is not None
+        page.mouse.dblclick(box["x"] + box["width"] / 2, box["y"] + box["height"] / 3, delay=40)
+        page.wait_for_timeout(500)
+        assert page.locator(".center-bubble-title").inner_text() == "Projects"
+        page.keyboard.press("Alt+ArrowLeft")
+        page.wait_for_timeout(400)
 
         # Pin / unpin & Recent deduplication
         page.locator("button[aria-label^='Pin folder']").click()

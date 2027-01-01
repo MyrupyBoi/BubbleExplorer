@@ -11,7 +11,7 @@ This document is the authoritative architectural guide for AI coding agents (Ant
 Do **not** break these core invariants unless the user explicitly asks to change them:
 
 1. **Always starts at `"This PC"`**: Every launch initializes `currentPath` to `THIS_PC_PATH` (`'__THIS_PC__'`), displaying all ready system drives orbiting the center `"This PC"` bubble. Do not persist the last-visited directory across restarts.
-2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and fade to **fully invisible** (`opacity: 0`, non-interactive) by the time they are above the parent bubble.
+2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and fade to **fully invisible** (`opacity: 0`, non-interactive) by the time they are above the parent bubble. Scrolling **rolls bubbles along the ring** (never straight across it), and folders with fewer items than the ring holds **repeat them on both sides** so the ring looks endless (a lone item is shown once).
 3. **Obsidian & Purple Theme Palette**: Preserve the strict black/purple glassmorphic theme (`#000000`, `#050507`, `rgba(9,9,13,0.84)`, `#a855f7`, `#c084fc`, `#581c87`, `#34d399`, `#fbbf24`, `#fb7185`) with zero unthemed white borders or scrollbars.
 4. **Scroll & Keyboard-First Navigation**:
    - Mouse scroll wheel (`WheelDown` / `WheelUp`) and arrow keys rotate the ring smoothly in Orbit view (`captureWheel` is disabled in Details/Grid views so native scrolling works).
@@ -85,10 +85,11 @@ BubbleExplorer/
 │   ├── vite-env.d.ts                 # Declares window.bubbleApi
 │   ├── utils/
 │   │   ├── bubbleApi.ts              # Unified IPC client (window.bubbleApi in Electron, /__bubble_dev_api/:method in Vite serve)
-│   │   ├── orbitLayout.ts            # Pure radial geometry, 6 o'clock focus, virtualized ring, deterministic purple tints
+│   │   ├── orbitLayout.ts            # Pure radial geometry, 6 o'clock focus, endless repeating ring, deterministic purple tints
 │   │   └── sortAndFilter.ts          # Natural sorting, glob filtering, formatting, drag-and-drop guards, icon categories
 │   ├── hooks/
 │   │   ├── useDirectory.ts           # Boots at THIS_PC_PATH, parent focus memory, multi-select, filter, live fs:changed refresh
+│   │   ├── useOrbitRing.ts           # Endless-ring position: rAF easing, scroll direction, rotate-to-clicked-slot
 │   │   ├── useExplorerTabs.ts        # Multi-tab state, per-tab history stacks, view mode per tab
 │   │   └── useKeybinds.ts            # Global keyboard + wheel accumulator + mouse button dispatcher (43 ordered actions)
 │   ├── components/
@@ -117,7 +118,7 @@ BubbleExplorer/
     ├── fsService.test.ts             # Listing, path expansion, properties, checksum, DirectoryWatcher
     ├── ideService.test.ts            # Arg template substitution & cmd.exe quoting
     ├── keybinds.test.ts              # Normalization, display formatting, zero conflicts across 43 actions
-    ├── orbitLayout.test.ts           # Modulo wrapping, 6 o'clock focus, top fade veil, tints
+    ├── orbitLayout.test.ts           # Modulo wrapping, 6 o'clock focus, endless ring, easing, top fade, tints
     ├── searchService.test.ts         # Recursive search, wildcards, hidden/foldersOnly, truncation
     ├── settingsStore.test.ts         # Schema merging, enum validation, pinned/recent sanitization
     └── sortAndFilter.test.ts         # Natural sort, filtering, byte/date formatting, DnD guards
@@ -203,8 +204,12 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 
 ## 6. Orbital Geometry & Responsive Layout
 
+- **Endless ring**: `useOrbitRing.ts` keeps an unbounded `target` slot and a fractional `position` that eases toward it with `requestAnimationFrame`; `BubbleOrbit.tsx` recomputes every slot from `position` each frame. Do not add CSS `transform`/`opacity` transitions to `.orbit-bubble`: they would cut across the ring.
+  - Bubbles are keyed by `slot.virtualIndex`, not by path, because one item can occupy several slots. Repeats have `isRepeat` (`aria-hidden`, not tabbable, still clickable).
+  - `useDirectory.ts` exposes `stepCount` (signed running total) so the ring knows the scroll direction; with two items the wrapped `selectedIndex` alone is ambiguous.
+  - New `items` (navigation, filter, sort, refresh) snap the ring instead of rolling it.
 - `src/utils/orbitLayout.ts` (pure, DOM-free):
-  - `offset === 0` (focused item) is always anchored directly beneath the parent at **`Math.PI / 2` (6 o'clock)** with `scale: 1.16`, `opacity: 1`, `zIndex: 50`.
+  - `offset === 0` (focused item at rest) is always anchored directly beneath the parent at **`Math.PI / 2` (6 o'clock)** with `scale: 1.16`, `opacity: 1`, `zIndex: 50`.
   - Upper-hemisphere slots (`y < 0`) receive `zIndex < 28` so they glide behind `.orbit-top-fade` and emerge smoothly as the user scrolls.
   - Lower non-focused slots use `zIndex >= 30`.
   - `getOrbitOpacity()` reaches exactly `0` at the parent bubble's top edge (`y <= -parentRadius`); `BubbleOrbit.tsx` marks those slots `.is-out-of-view` (`visibility: hidden`). `PARENT_RADIUS*` constants there must match `.center-bubble` sizes in `global.css`.

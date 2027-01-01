@@ -29,6 +29,7 @@ import {
   parseDragPathsPayload,
   setActiveInternalDragPaths,
 } from '../utils/sortAndFilter';
+import { useOrbitRing } from '../hooks/useOrbitRing';
 import type { TransitionDirection } from '../hooks/useDirectory';
 
 /** Half the `.center-bubble` diameter in global.css (regular / compact stage). */
@@ -43,6 +44,8 @@ export interface BubbleOrbitProps {
   parentPath: string | null;
   items: FsItem[];
   selectedIndex: number;
+  /** Running total of signed scroll steps, so the ring rolls the way the user scrolled. */
+  stepCount: number;
   selectedPaths?: ReadonlySet<string>;
   cutPaths?: ReadonlySet<string>;
   maxVisibleBubbles: number;
@@ -123,6 +126,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   parentPath,
   items,
   selectedIndex,
+  stepCount,
   selectedPaths = EMPTY_PATHS,
   cutPaths = EMPTY_PATHS,
   maxVisibleBubbles,
@@ -143,7 +147,8 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   onGoBack,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
-  const lastSingleOpenRef = useRef<{ path: string; at: number } | null>(null);
+  // The ring rolls after the first click of a double-click, so remember what was clicked.
+  const doubleClickItemRef = useRef<FsItem | null>(null);
   const [stageSize, setStageSize] = useState({ width: 1080, height: 620 });
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
@@ -180,20 +185,27 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
 
   const parentRadius = isCompactStage ? PARENT_RADIUS_COMPACT : PARENT_RADIUS;
 
+  const ring = useOrbitRing({
+    items,
+    selectedIndex,
+    stepCount,
+    ringSize: maxVisibleBubbles,
+    animationSpeed,
+  });
+
   const slots = useMemo(
     () =>
       computeOrbitSlots(
         items.length,
-        selectedIndex,
+        ring.position,
         maxVisibleBubbles,
         radiusX,
         radiusY,
         parentRadius
       ),
-    [items.length, selectedIndex, maxVisibleBubbles, radiusX, radiusY, parentRadius]
+    [items.length, ring.position, maxVisibleBubbles, radiusX, radiusY, parentRadius]
   );
 
-  const focusedSlot = slots.find((s) => s.isFocused);
   const isThisPc = currentPath === THIS_PC_PATH;
   const canDropOnParent = Boolean(parentPath && parentPath !== THIS_PC_PATH);
   const canDropOnStage = !isThisPc;
@@ -315,7 +327,18 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
       <div className="ambient-glow" aria-hidden="true" />
       <div className="ambient-glow secondary" aria-hidden="true" />
 
-      <div key={`${transitionToken}-${currentPath}`} className={`orbit-world ${transitionClass}`}>
+      <div
+        key={`${transitionToken}-${currentPath}`}
+        className={`orbit-world ${transitionClass}`}
+        onClickCapture={(e) => {
+          if (e.detail === 1) doubleClickItemRef.current = null;
+        }}
+        onDoubleClick={() => {
+          const item = doubleClickItemRef.current;
+          doubleClickItemRef.current = null;
+          if (item) onOpenItem(item);
+        }}
+      >
         {/* Orbital ring SVG track + active focus beam */}
         <svg
           className="orbit-svg"
@@ -331,7 +354,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
               x1={0}
               y1={0}
               x2={0}
-              y2={focusedSlot?.y ?? radiusY}
+              y2={radiusY}
             >
               <stop offset="0%" stopColor="rgba(168, 85, 247, 0.12)" />
               <stop offset="100%" stopColor="rgba(192, 132, 252, 0.78)" />
@@ -378,12 +401,12 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             className="orbit-ring-inner"
             stroke="url(#orbitRingInnerFade)"
           />
-          {focusedSlot && (
+          {items.length > 0 && (
             <line
               x1={0}
               y1={0}
-              x2={focusedSlot.x}
-              y2={focusedSlot.y}
+              x2={0}
+              y2={radiusY}
               stroke="url(#focusBeam)"
               strokeWidth={2}
               strokeDasharray="4 6"
@@ -461,8 +484,10 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
 
             return (
               <button
-                key={item.path}
+                key={slot.virtualIndex}
                 type="button"
+                tabIndex={slot.isRepeat ? -1 : undefined}
+                aria-hidden={slot.isRepeat || undefined}
                 draggable={item.kind !== 'drive'}
                 className={[
                   'orbit-bubble',
@@ -488,35 +513,20 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                 data-tooltip-detail={tooltipDetail}
                 data-tooltip-placement={isFocused ? 'top' : 'auto'}
                 onClick={(e) => {
+                  // Second click of a double-click: handled by onDoubleClick above.
+                  if (e.detail > 1) return;
                   const hasModifier = e.ctrlKey || e.metaKey || e.shiftKey;
-                  if (hasModifier) {
-                    if (onItemClick) {
-                      onItemClick(item, slot.itemIndex, e);
-                    } else {
-                      onSelectIndex?.(slot.itemIndex);
-                    }
+                  if (!hasModifier && slot.virtualIndex === ring.target) {
+                    if (e.detail === 1) onOpenItem(item);
                     return;
                   }
-                  if (isFocused) {
-                    if (e.detail === 1) {
-                      lastSingleOpenRef.current = { path: item.path, at: Date.now() };
-                      onOpenItem(item);
-                    }
-                    return;
-                  }
+                  doubleClickItemRef.current = item;
+                  ring.rotateTo(slot.virtualIndex);
                   if (onItemClick) {
                     onItemClick(item, slot.itemIndex, e);
                   } else {
                     onSelectIndex?.(slot.itemIndex);
                   }
-                }}
-                onDoubleClick={() => {
-                  const recent = lastSingleOpenRef.current;
-                  if (recent && recent.path === item.path && Date.now() - recent.at < 500) {
-                    lastSingleOpenRef.current = null;
-                    return;
-                  }
-                  onOpenItem(item);
                 }}
                 onMouseDown={(e) => {
                   if (e.button === 1 && isContainer) {
@@ -534,6 +544,8 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                   if (!onContextMenuItem) return;
                   e.preventDefault();
                   e.stopPropagation();
+                  // The menu focuses items that are not part of the selection yet.
+                  if (!isSelected) ring.rotateTo(slot.virtualIndex);
                   onContextMenuItem(item, slot.itemIndex, e);
                 }}
                 onDragStart={(e) => handleDragStartItem(item, e)}

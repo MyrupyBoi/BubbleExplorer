@@ -2173,6 +2173,7 @@ export const App: React.FC = () => {
           {viewMode === 'orbit' && (
             <BubbleOrbit
               {...sharedViewProps}
+              stepCount={directory.stepCount}
               maxVisibleBubbles={settings.maxVisibleBubbles}
               animationSpeed={settings.animationSpeed}
               transitionDirection={directory.transitionDirection}

@@ -50,6 +50,7 @@ export function useDirectory({
   const [currentPath, setCurrentPath] = useState<string>(THIS_PC_PATH);
   const [listing, setListing] = useState<DirectoryListing>(INITIAL_LISTING);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [stepCount, setStepCount] = useState<number>(0);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [selectionAnchorIndex, setSelectionAnchorIndex] = useState<number | null>(null);
   const [filterQuery, setFilterQuery] = useState<string>('');
@@ -225,6 +226,7 @@ export function useDirectory({
     (delta: number) => {
       if (displayItems.length === 0) return;
       setSelectedIndex((prev) => wrapIndex(prev + delta, displayItems.length));
+      setStepCount((prev) => prev + delta);
     },
     [displayItems.length]
   );
@@ -387,6 +389,7 @@ export function useDirectory({
     sortedItems,
     displayItems,
     selectedIndex,
+    stepCount,
     selectedItem,
     selectedPaths,
     setSelectedPaths,
