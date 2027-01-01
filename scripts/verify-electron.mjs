@@ -307,18 +307,29 @@ try {
           throw new Error(`diskpart: ${err.stdout}`);
         }
       };
+      const powershell = (script) =>
+        execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], {
+          encoding: 'utf8',
+          timeout: 60_000,
+        }).trim();
       try {
         diskpart(
           `create vdisk file="${image}" maximum=64 type=expandable`,
           'attach vdisk',
           'create partition primary',
-          'format fs=ntfs quick label=BubbleUSB'
+          'format fs=ntfs quick label=BubbleUSB',
+          'assign letter=V',
+          'detach vdisk'
         );
         app = await start([]);
         const page = await app.firstWindow();
         await page.locator('.orbit-bubble.is-focused').waitFor();
         assert.equal(await page.getByText('BubbleUSB').count(), 0);
-        diskpart(`select vdisk file="${image}"`, 'select partition 1', 'assign letter=V');
+        // Windows gives the drive the letter it had before.
+        const letter = powershell(
+          `(Mount-DiskImage -ImagePath '${image}' -PassThru | Get-Disk | Get-Partition | Where-Object DriveLetter).DriveLetter`
+        );
+        assert.equal(letter, 'V');
         await until(() => page.getByText('BubbleUSB').count(), 'the new drive');
         const run = (...args) => page.evaluate((a) => window.bubbleApi.runDriveCommand(...a), args);
         assert.deepEqual(await run('rename', 'V:\\', 'Renamed'), { ok: true });
@@ -334,7 +345,7 @@ try {
       } finally {
         // Problems here are only printed, so that they can't hide why the check failed.
         for (const [what, tidy] of [
-          ['detach', () => diskpart(`select vdisk file="${image}"`, 'detach vdisk')],
+          ['detach', () => powershell(`Dismount-DiskImage -ImagePath '${image}'`)],
           ['delete', () => fs.rmSync(diskDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })],
         ]) {
           try {
