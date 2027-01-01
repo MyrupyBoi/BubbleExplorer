@@ -252,10 +252,22 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
 
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        if args["pending"] == true {
+            let thread = windows::Win32::System::Threading::GetCurrentThreadId() as i32;
+            let pending = windows.RegisterPending(thread, &location.0, &VARIANT::default(), SWC_BROWSER);
+            eprintln!("pending {pending:?}");
+        }
         // The caller only looks for windows of this class.
         let cookie = windows.Register(&object, window.0 .0 as isize as i32, SWC_BROWSER)?;
         let _ = windows.OnNavigate(cookie, &location.0);
+        let second = HiddenWindow::new(true)?;
+        let mut again = None;
+        let begun = Instant::now();
         pump_until(limit, || {
+            if args["again"] == true && again.is_none() && begun.elapsed().as_millis() > 300 {
+                again = Some(windows.Register(&object, second.0 .0 as isize as i32, SWC_BROWSER));
+                eprintln!("again {again:?}");
+            }
             let found = found.borrow();
             // The items arrive one call at a time, so wait for a short silence after the last one.
             ctx.is_cancelled() || found.last.is_some_and(|last| last.elapsed().as_millis() > 250)
