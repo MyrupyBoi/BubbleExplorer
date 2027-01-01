@@ -17,6 +17,7 @@ import {
   type ListDirectoryOptions,
   type OpenFileResult,
 } from '../shared/types';
+import { isHiddenPath, readItems } from './directoryReader';
 import { callHelper, hasHelper } from './nativeHelper';
 import {
   getKnownPath,
@@ -41,8 +42,7 @@ interface RawDriveInfo {
 const DRIVE_COMMAND =
   '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { [PSCustomObject]@{ name=$_.Name; label=$_.VolumeLabel; driveType=$_.DriveType.ToString(); format=$_.DriveFormat; total=$_.TotalSize; free=$_.AvailableFreeSpace } } | ConvertTo-Json -Compress';
 
-const STAT_PASS_LIMIT = 250;
-const STAT_BATCH_CONCURRENCY = 16;
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const PREVIEW_TEXT_LIMIT_BYTES = 64 * 1024;
 const PREVIEW_IMAGE_LIMIT_BYTES = 10 * 1024 * 1024;
 const FOLDER_PROPERTIES_ENTRY_LIMIT = 25_000;
@@ -336,46 +336,6 @@ function extractCreatedMs(stat: { birthtimeMs: number; ctimeMs: number }): numbe
   return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs;
 }
 
-function applyStatToItem(
-  item: FsItem,
-  stat: { size: number; mtimeMs: number; birthtimeMs: number; ctimeMs: number; mode: number }
-): void {
-  item.modifiedMs = stat.mtimeMs;
-  item.createdMs = extractCreatedMs(stat);
-  item.isReadOnly = (stat.mode & 0o222) === 0;
-  if (item.kind === 'file') {
-    item.sizeBytes = stat.size;
-  }
-}
-
-async function populateItemStats(items: FsItem[]): Promise<void> {
-  const filesToStat = items
-    .filter((item) => item.kind === 'file' && item.sizeBytes === undefined)
-    .slice(0, STAT_PASS_LIMIT);
-  const foldersToStat = items
-    .filter((item) => item.kind === 'folder' && item.modifiedMs === undefined)
-    .slice(0, STAT_PASS_LIMIT);
-  const targets = [...filesToStat, ...foldersToStat];
-
-  if (targets.length === 0) {
-    return;
-  }
-
-  for (let i = 0; i < targets.length; i += STAT_BATCH_CONCURRENCY) {
-    const batch = targets.slice(i, i + STAT_BATCH_CONCURRENCY);
-    await Promise.all(
-      batch.map(async (entry) => {
-        try {
-          const stat = await fs.stat(entry.path);
-          applyStatToItem(entry, stat);
-        } catch {
-          // Ignore individual unreadable entries
-        }
-      })
-    );
-  }
-}
-
 export async function listDirectory(
   targetPath: string,
   options: ListDirectoryOptions
@@ -398,70 +358,13 @@ export async function listDirectory(
   const breadcrumbs = buildBreadcrumbs(resolved);
 
   try {
-    const dirents = await fs.readdir(resolved, { withFileTypes: true });
-    const items: FsItem[] = [];
-
-    for (const dirent of dirents) {
-      const name = dirent.name;
-      const isHidden = name.startsWith('.') || name.startsWith('$');
-      if (isHidden && !options.showHidden) {
-        continue;
-      }
-
-      const fullPath = path.join(resolved, name);
-      const isSymlink = dirent.isSymbolicLink();
-      let isDir = dirent.isDirectory();
-      let symlinkStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
-
-      if (isSymlink) {
-        try {
-          symlinkStat = await fs.stat(fullPath);
-          isDir = symlinkStat.isDirectory();
-        } catch {
-          // Broken symlink — skip silently
-          continue;
-        }
-      }
-
-      if (options.foldersOnly && !isDir) {
-        continue;
-      }
-
-      const item: FsItem = isDir
-        ? {
-            name,
-            path: fullPath,
-            kind: 'folder',
-            isHidden,
-            isSymlink,
-          }
-        : {
-            name,
-            path: fullPath,
-            kind: 'file',
-            extension: (() => {
-              const ext = path.extname(name);
-              return ext ? ext.slice(1).toLowerCase() : undefined;
-            })(),
-            isHidden,
-            isSymlink,
-          };
-
-      if (symlinkStat) {
-        applyStatToItem(item, symlinkStat);
-      }
-
-      items.push(item);
-    }
-
-    items.sort((a, b) => {
-      if (a.kind !== b.kind) {
-        return a.kind === 'folder' ? -1 : 1;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    });
-
-    await populateItemStats(items);
+    const items = (await readItems(resolved)).filter(
+      (item) =>
+        (options.showHidden || !item.isHidden) && (!options.foldersOnly || item.kind === 'folder')
+    );
+    items.sort((a, b) =>
+      a.kind === b.kind ? nameCollator.compare(a.name, b.name) : a.kind === 'folder' ? -1 : 1
+    );
 
     return {
       path: resolved,
@@ -848,7 +751,7 @@ export async function getItemProperties(
 
   const atRoot = isDriveRoot(resolved);
   const name = atRoot ? resolved.replace(/\\+$/, '') || resolved : path.basename(resolved);
-  const isHidden = name.startsWith('.') || name.startsWith('$');
+  const isHidden = !atRoot && (await isHiddenPath(resolved));
   const isReadOnly = (stat.mode & 0o222) === 0;
   const createdMs = extractCreatedMs(stat);
   const modifiedMs = stat.mtimeMs;

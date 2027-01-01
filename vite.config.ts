@@ -30,6 +30,7 @@ import {
   getItemProperties,
   getKnownFolders,
   listDirectory,
+  listDrives,
   openFileDefault,
   openRecycleBin,
   readFilePreview,
@@ -103,6 +104,8 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 
 const runJob = <T,>(kind: JobKind, label: string, work: (job: Job) => Promise<T>): Promise<T> =>
   jobs.run({ kind, label }, work);
+
+const searches = new Map<number, AbortController>();
 
 const NEEDS_DESKTOP_APP = { ok: false, error: 'This needs the desktop app.' };
 
@@ -184,7 +187,19 @@ function createBubbleDevApiPlugin(): Plugin {
     getItemProperties: (args) => getItemProperties(args[0] as string),
     computeChecksum: (args) => computeChecksum(args[0] as string),
     setReadOnly: (args) => setReadOnly(args[0] as string, Boolean(args[1])),
-    searchDirectory: (args) => searchDirectory(args[0] as SearchQueryOptions),
+    searchDirectory: async (args) => {
+      const options = args[0] as SearchQueryOptions;
+      const abort = new AbortController();
+      searches.set(options.searchId ?? 0, abort);
+      try {
+        return await searchDirectory(options, {
+          signal: abort.signal,
+          listRoots: async () => (await listDrives()).map((drive) => drive.path),
+        });
+      } finally {
+        searches.delete(options.searchId ?? 0);
+      }
+    },
     openTerminal: (args) => openTerminal(args[0] as string),
     openWithDialog: (args) => openWithDialog(args[0] as string),
     openRecycleBin: () => openRecycleBin(),
@@ -202,6 +217,7 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    cancelSearch: (args) => searches.get(args[0] as number)?.abort(),
     listArchive: (args) => listArchive(args[0] as string),
     openArchiveEntry: () => NEEDS_DESKTOP_APP,
     listJobs: () => jobs.list(),

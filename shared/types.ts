@@ -15,6 +15,9 @@ export interface DriveMeta {
   isNetwork?: boolean;
 }
 
+/** OneDrive and similar: only online, also on this PC, or always kept on this PC. */
+export type CloudStatus = 'online' | 'local' | 'pinned';
+
 export interface FsItem {
   name: string;
   path: string;
@@ -26,6 +29,7 @@ export interface FsItem {
   isHidden?: boolean;
   isReadOnly?: boolean;
   isSymlink?: boolean;
+  cloudStatus?: CloudStatus;
   driveMeta?: DriveMeta;
 }
 
@@ -370,12 +374,34 @@ export interface ItemProperties {
   driveMeta?: DriveMeta;
 }
 
+export type SearchKind =
+  | 'folder'
+  | 'document'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'archive'
+  | 'code';
+
 export interface SearchQueryOptions {
+  /** Lets the window recognize its results and cancel the search. */
+  searchId?: number;
+  kind?: SearchKind;
+  modifiedAfter?: number;
+  minBytes?: number;
+  maxBytes?: number;
   rootPath: string;
   query: string;
   showHidden: boolean;
   foldersOnly: boolean;
   maxResults?: number;
+}
+
+export interface SearchProgress {
+  searchId: number;
+  /** New matches since the last update. */
+  matches: FsItem[];
+  scanned: number;
 }
 
 export interface SearchResult {
@@ -429,7 +455,9 @@ export interface BubbleApi {
   ) => Promise<{ ok: boolean; properties?: ItemProperties; error?: string }>;
   computeChecksum: (filePath: string) => Promise<{ ok: boolean; sha256?: string; error?: string }>;
   setReadOnly: (targetPath: string, readOnly: boolean) => Promise<ActionResult>;
+  /** Resolves with all matches. They also arrive in parts through `onSearchProgress`. */
   searchDirectory: (options: SearchQueryOptions) => Promise<SearchResult>;
+  onSearchProgress: (callback: (progress: SearchProgress) => void) => () => void;
   openTerminal: (targetPath: string) => Promise<ActionResult>;
   openWithDialog: (filePath: string) => Promise<ActionResult>;
   openRecycleBin: () => Promise<ActionResult>;
@@ -445,6 +473,7 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  cancelSearch: (searchId: number) => Promise<void>;
   listArchive: (zipPath: string) => Promise<ArchiveListing>;
   openArchiveEntry: (zipPath: string, entryPath: string) => Promise<ActionResult>;
   /** The long operations of this window, whenever something about them changes. */

@@ -1,4 +1,4 @@
-import React, { useMemo} from 'react';
+import React, { useMemo } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -25,6 +25,7 @@ import {
   getFileIconCategory,
   getItemTypeLabel,
 } from '../utils/sortAndFilter';
+import { useVirtualItems } from '../hooks/useVirtualItems';
 import { useDropTargets } from '../hooks/useDropTargets';
 import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 
@@ -152,6 +153,13 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
   const isThisPc = currentPath === THIS_PC_PATH;
   const canDropOnStage = !isThisPc;
 
+  const { scrollRef, listRef, range } = useVirtualItems<HTMLDivElement, HTMLTableSectionElement>({
+    count: items.length,
+    focusIndex: selectedIndex,
+    focusKey: items[selectedIndex]?.path ?? '',
+    getCoveredTop: (scroller) => scroller.querySelector('thead')?.offsetHeight ?? 0,
+  });
+
   const selectedCountInView = useMemo(() => {
     if (selectedPaths.size === 0 || items.length === 0) return 0;
     let count = 0;
@@ -175,7 +183,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
     >
       <div className="ambient-glow" aria-hidden="true" />
 
-      <div className="details-table-scroll">
+      <div className="details-table-scroll" ref={scrollRef}>
         <table className="details-table" aria-label={`Contents of ${currentDisplayName}`}>
           <thead className="details-thead">
             <tr>
@@ -279,8 +287,12 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                 </td>
               </tr>
             )}
+          </tbody>
 
-            {items.map((item, index) => {
+          <tbody ref={listRef}>
+            {range.before > 0 && <tr aria-hidden="true" style={{ height: range.before }} />}
+            {items.slice(range.start, range.end).map((item, offset) => {
+              const index = range.start + offset;
               const isFocused = index === selectedIndex;
               const isSelected = selectedPaths.has(item.path);
               const isCut = cutPaths.has(item.path);
@@ -295,6 +307,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
               return (
                 <tr
                   key={item.path}
+                  data-virtual-item
                   tabIndex={isFocused ? 0 : -1}
                   draggable={item.kind !== 'drive'}
                   aria-selected={isSelected || isFocused}
@@ -399,6 +412,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                 </tr>
               );
             })}
+            {range.after > 0 && <tr aria-hidden="true" style={{ height: range.after }} />}
           </tbody>
         </table>
 

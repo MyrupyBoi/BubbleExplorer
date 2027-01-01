@@ -4313,6 +4313,51 @@ textarea:focus-visible {
   font-size: 12px;
 }
 
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+
+.search-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.search-filter.is-active {
+  border-color: rgba(168, 85, 247, 0.6);
+}
+
+.search-filter select {
+  border: none;
+  outline: none;
+  background: #050507;
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.search-filter:focus-within {
+  border-color: #c084fc;
+}
+
+.search-stop-btn {
+  margin-left: auto;
+}
+
+.search-results-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 3px;
+}
+
 .search-status-bar {
   display: flex;
   align-items: center;

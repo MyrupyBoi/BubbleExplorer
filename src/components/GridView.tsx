@@ -22,6 +22,7 @@ import {
   getItemTypeLabel,
   isImageExtension,
 } from '../utils/sortAndFilter';
+import { useVirtualItems } from '../hooks/useVirtualItems';
 import { useDropTargets } from '../hooks/useDropTargets';
 import { endItemDrag, startItemDrag, type DropHandler } from '../utils/dragAndDrop';
 
@@ -212,9 +213,15 @@ export const GridView: React.FC<GridViewProps> = ({
   const { activeKey: dropTargetPath, dropTarget } = useDropTargets(onDropItems);
   const isThisPc = currentPath === THIS_PC_PATH;
   const canDropOnStage = !isThisPc;
+  const { scrollRef, listRef, range } = useVirtualItems<HTMLElement, HTMLDivElement>({
+    count: items.length,
+    focusIndex: selectedIndex,
+    focusKey: items[selectedIndex]?.path ?? '',
+  });
 
   return (
     <main
+      ref={scrollRef}
       className={`grid-view-stage ${canDropOnStage && dropTargetPath === currentPath ? 'is-drop-target' : ''}`}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -225,8 +232,15 @@ export const GridView: React.FC<GridViewProps> = ({
       <div className="ambient-glow" aria-hidden="true" />
 
       {items.length > 0 && (
-        <div className="grid-view-list" role="grid" aria-label={`Contents of ${currentDisplayName}`}>
-          {items.map((item, index) => {
+        <div
+          ref={listRef}
+          className="grid-view-list"
+          role="grid"
+          aria-label={`Contents of ${currentDisplayName}`}
+          style={{ paddingTop: range.before, paddingBottom: range.after }}
+        >
+          {items.slice(range.start, range.end).map((item, offset) => {
+            const index = range.start + offset;
             const isFocused = index === selectedIndex;
             const isSelected = selectedPaths.has(item.path);
             const isCut = cutPaths.has(item.path);
@@ -237,6 +251,7 @@ export const GridView: React.FC<GridViewProps> = ({
             return (
               <div
                 key={item.path}
+                data-virtual-item
                 role="gridcell"
                 tabIndex={isFocused ? 0 : -1}
                 draggable={item.kind !== 'drive'}

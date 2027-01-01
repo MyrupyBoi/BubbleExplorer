@@ -62,6 +62,7 @@ import type { DropRequest } from './utils/dragAndDrop';
 import { isWindowsApp } from './utils/platform';
 import { listenForLaunchTargets } from './utils/launchTargets';
 import { getNormalizedExt, sumSelectedBytes } from './utils/sortAndFilter';
+import { useDeepSearch } from './hooks/useDeepSearch';
 import { useDirectory } from './hooks/useDirectory';
 import { useExplorerTabs } from './hooks/useExplorerTabs';
 import { useKeybinds } from './hooks/useKeybinds';
@@ -213,19 +214,12 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const [previewLoading, setPreviewLoading] = useState(false);
 
   // Deep Search overlay state
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<FsItem[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchTruncated, setSearchTruncated] = useState(false);
-  const [searchError, setSearchError] = useState<string | undefined>(undefined);
 
   const filterInputRef = useRef<HTMLInputElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const settingsRef = useRef<AppSettings>(FALLBACK_SETTINGS);
   const previewReqRef = useRef(0);
-  const searchReqRef = useRef(0);
   const propsReqRef = useRef(0);
   const thumbCacheRef = useRef<Map<string, string | null>>(new Map());
 
@@ -1344,54 +1338,19 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [directory, propertiesState, showToast]
   );
 
-  const handleRunSearch = useCallback(
-    async (query: string) => {
-      const trimmed = query.trim();
-      if (!trimmed) {
-        setSearchResults([]);
-        setSearchTruncated(false);
-        setSearchError(undefined);
-        setSearchLoading(false);
-        return;
-      }
-      const reqId = ++searchReqRef.current;
-      setSearchLoading(true);
-      setSearchError(undefined);
-      try {
-        const res = await bubbleApi.searchDirectory({
-          rootPath: directory.currentPath,
-          query: trimmed,
-          showHidden: settings.showHidden,
-          foldersOnly: settings.foldersOnly,
-        });
-        if (reqId !== searchReqRef.current) return;
-        if (!res.ok) {
-          setSearchError(res.error ?? 'Search failed.');
-          setSearchResults([]);
-          setSearchTruncated(false);
-        } else {
-          setSearchResults(res.matches);
-          setSearchTruncated(res.truncated);
-        }
-      } catch (err) {
-        if (reqId !== searchReqRef.current) return;
-        setSearchError(err instanceof Error ? err.message : 'Search failed.');
-      } finally {
-        if (reqId === searchReqRef.current) {
-          setSearchLoading(false);
-        }
-      }
-    },
-    [directory.currentPath, settings.foldersOnly, settings.showHidden]
-  );
+  const search = useDeepSearch({
+    rootPath: directory.currentPath,
+    showHidden: settings.showHidden,
+    foldersOnly: settings.foldersOnly,
+  });
 
   const handleOpenSearchLocation = useCallback(
     (item: FsItem) => {
-      setSearchOpen(false);
+      search.close();
       const parentDir = getParentDirectoryPath(item.path);
       navigateAndRecord(parentDir, 'in', item.path);
     },
-    [navigateAndRecord]
+    [navigateAndRecord, search.close]
   );
 
   const handleChangeSort = useCallback(
@@ -1906,7 +1865,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           label: 'Deep Search Here',
           icon: <FolderSearch size={14} />,
           shortcut: firstKey(kb.deepSearch),
-          onSelect: () => setSearchOpen(true),
+          onSelect: () => search.open(),
         },
         {
           type: 'item',
@@ -2256,7 +2215,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           void handleOpenTerminal();
           break;
         case 'deepSearch':
-          setSearchOpen(true);
+          search.open();
           break;
         case 'togglePreview':
           void handleUpdateSettings({ ...settings, showPreviewPane: !settings.showPreviewPane });
@@ -2315,7 +2274,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     Boolean(deleteConfirmItems) ||
     Boolean(conflictState) ||
     Boolean(propertiesState) ||
-    searchOpen ||
+    search.isOpen ||
     Boolean(contextMenu) ||
     isEditingAddress;
 
@@ -2353,9 +2312,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         setConflictState(null);
         return;
       }
-      if (searchOpen) {
+      if (search.isOpen) {
         e.preventDefault();
-        setSearchOpen(false);
+        search.close();
         return;
       }
       if (settingsOpen) {
@@ -2379,7 +2338,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     isEditingAddress,
     propertiesState,
     renameTarget,
-    searchOpen,
+    search.isOpen,
     settingsOpen,
   ]);
 
@@ -2481,7 +2440,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         filterQuery={directory.filterQuery}
         onFilterChange={directory.setFilterQuery}
         filterInputRef={filterInputRef}
-        onOpenDeepSearch={() => setSearchOpen(true)}
+        onOpenDeepSearch={() => search.open()}
         viewMode={viewMode}
         onChangeViewMode={(mode: ViewMode) => explorerTabs.setActiveTabViewMode(mode)}
         sortBy={settings.sortBy}
@@ -2728,24 +2687,17 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         />
       )}
 
-      {searchOpen && (
+      {search.isOpen && (
         <SearchResultsOverlay
+          search={search}
           rootPath={directory.currentPath}
           rootDisplayName={directory.listing.displayName}
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          onRunSearch={(q) => void handleRunSearch(q)}
-          results={searchResults}
-          loading={searchLoading}
-          truncated={searchTruncated}
-          error={searchError}
           onOpenItem={(item) => {
-            setSearchOpen(false);
+            search.close();
             void handleOpenItem(item);
           }}
           onOpenFileLocation={handleOpenSearchLocation}
           onContextMenuItem={(item, e) => openItemContextMenu(item, -1, e)}
-          onClose={() => setSearchOpen(false)}
         />
       )}
 

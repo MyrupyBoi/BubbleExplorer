@@ -60,6 +60,7 @@ import {
   getItemProperties,
   getKnownFolders,
   listDirectory,
+  listDrives,
   openFileDefault,
   openRecycleBin,
   readFilePreview,
@@ -93,6 +94,9 @@ interface ExplorerWindow {
 }
 
 const APP_ID = 'com.myrupyboi.bubbleexplorer';
+/** Running searches, keyed by window and search id. */
+const searches = new Map<string, AbortController>();
+
 /** Every open window, keyed by its `webContents.id`. */
 /** Windows that were told about a job and must hear when it ends. */
 const showingJobs = new Set<number>();
@@ -467,6 +471,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('fs:listArchive', (_event, zipPath: string) => listArchive(zipPath));
 
+  ipcMain.handle('fs:cancelSearch', (event, searchId: number) =>
+    searches.get(`${event.sender.id}:${searchId}`)?.abort()
+  );
+
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 
   ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
@@ -555,7 +563,27 @@ function registerIpcHandlers(): void {
     setReadOnly(targetPath, readOnly)
   );
 
-  ipcMain.handle('fs:search', (_event, options: SearchQueryOptions) => searchDirectory(options));
+  ipcMain.handle('fs:search', async (event, options: SearchQueryOptions) => {
+    const { sender } = event;
+    const { searchId = 0 } = options;
+    const key = `${sender.id}:${searchId}`;
+    const abort = new AbortController();
+    const stop = (): void => abort.abort();
+    searches.set(key, abort);
+    sender.once('destroyed', stop);
+    try {
+      return await searchDirectory(options, {
+        signal: abort.signal,
+        listRoots: async () => (await listDrives()).map((drive) => drive.path),
+        onMatches: (matches, scanned) => {
+          if (!sender.isDestroyed()) sender.send('search:progress', { searchId, matches, scanned });
+        },
+      });
+    } finally {
+      searches.delete(key);
+      if (!sender.isDestroyed()) sender.removeListener('destroyed', stop);
+    }
+  });
 
   ipcMain.handle('shell:openTerminal', (_event, targetPath: string) => openTerminal(targetPath));
 

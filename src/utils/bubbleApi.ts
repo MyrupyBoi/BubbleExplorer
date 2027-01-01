@@ -14,7 +14,12 @@ import type {
 } from '../../shared/types';
 
 /** Methods that push events instead of answering a request. They do nothing in a browser. */
-type EventMethod = 'onDirectoryChanged' | 'onJobsChanged' | 'onOpenTargets' | 'onSettingsChanged';
+type EventMethod =
+  | 'onDirectoryChanged'
+  | 'onJobsChanged'
+  | 'onOpenTargets'
+  | 'onSearchProgress'
+  | 'onSettingsChanged';
 type InvokeMethod = Exclude<keyof BubbleApi, EventMethod | 'getPathForFile'>;
 
 function getElectronApi(): BubbleApi | undefined {
@@ -182,8 +187,10 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  cancelSearch: (searchId: number) => invoke('cancelSearch', searchId),
   listArchive: (zipPath: string) => invoke('listArchive', zipPath),
   openArchiveEntry: (zipPath: string, entryPath: string) => invoke('openArchiveEntry', zipPath, entryPath),
+  onSearchProgress: (callback) => subscribe('onSearchProgress', callback),
   onJobsChanged: (callback) => {
     if (isElectronRenderer()) return subscribe('onJobsChanged', callback);
     devJobListeners.add(callback);

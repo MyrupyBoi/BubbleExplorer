@@ -571,9 +571,41 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         search.locator("input.search-input").press("Enter")
         search.locator(".search-result-row", has_text="alpha.ts").wait_for(state="visible", timeout=5000)
         maybe_shot(page, shots_dir, "07_deep_search_1280x820.png")
+        search.get_by_label("Type").select_option("folder")
+        search.locator(".search-empty-state", has_text="No matches").wait_for(state="visible", timeout=5000)
+        search.get_by_label("Type").select_option("code")
         search.locator(".search-result-row", has_text="alpha.ts").locator("button", has_text="Open location").click()
         page.wait_for_timeout(350)
         assert page.locator(".grid-card", has_text="alpha.ts").is_visible()
+
+        # 10b. Large folders: everything has a size, few rows are drawn, and the focus stays visible
+        large = sandbox_root / "large"
+        large.mkdir()
+        for index in range(10_000):
+            (large / f"file {index}.txt").write_bytes(b"x" * (index % 50))
+        navigate_via_address_bar(page, str(large))
+        for view, item, key in ((".details-view-stage", ".details-row[data-virtual-item]", "Control+2"),
+                                (".grid-view-stage", ".grid-card", "Control+3")):
+            page.keyboard.press(key)
+            page.locator(view).wait_for(state="visible", timeout=5000)
+            page.locator(item).first.wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(200)
+            drawn = page.locator(item).count()
+            assert 10 < drawn < 300, f"{view} drew {drawn} of 10,000 items"
+            page.keyboard.press("ArrowUp")
+            last = page.locator(f"{item}.is-focused", has_text="file 9999.txt")
+            last.wait_for(state="visible", timeout=3000)
+            page.wait_for_timeout(150)
+            stage_box = page.locator(view).bounding_box()
+            last_box = last.bounding_box()
+            assert stage_box and last_box
+            assert last_box["y"] + last_box["height"] <= stage_box["y"] + stage_box["height"] + 1, (
+                f"{view} does not scroll to the focused item"
+            )
+            maybe_shot(page, shots_dir, f"07b_large{view.split('-')[0]}_1280x820.png")
+            page.keyboard.press("ArrowDown")
+            page.locator(f"{item}.is-focused", has_text="file 0.txt").wait_for(state="visible", timeout=3000)
+        navigate_via_address_bar(page, str(sandbox_root))
 
         # 11. Settings modal zero native titles
         page.keyboard.press("Control+,")

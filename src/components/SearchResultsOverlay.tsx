@@ -14,22 +14,17 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { THIS_PC_PATH, type FsItem } from '../../shared/types';
+import { THIS_PC_PATH, type FsItem, type SearchKind } from '../../shared/types';
+import { DATE_FILTERS, SIZE_FILTERS, type useDeepSearch } from '../hooks/useDeepSearch';
+import { useVirtualItems } from '../hooks/useVirtualItems';
 
 export interface SearchResultsOverlayProps {
+  search: ReturnType<typeof useDeepSearch>;
   rootPath: string;
   rootDisplayName: string;
-  query: string;
-  onQueryChange: (q: string) => void;
-  onRunSearch: (q: string) => void;
-  results: FsItem[];
-  loading: boolean;
-  truncated: boolean;
-  error?: string;
   onOpenItem: (item: FsItem) => void;
   onOpenFileLocation: (item: FsItem) => void;
   onContextMenuItem?: (item: FsItem, e: React.MouseEvent) => void;
-  onClose: () => void;
 }
 
 const CODE_EXTS = new Set([
@@ -156,23 +151,55 @@ function renderHighlightedName(name: string, query: string): React.ReactNode {
   );
 }
 
+const KIND_FILTERS: Record<SearchKind, string> = {
+  folder: 'Folders',
+  document: 'Documents',
+  image: 'Pictures',
+  video: 'Videos',
+  audio: 'Music',
+  archive: 'Archives',
+  code: 'Code',
+};
+
+function labelsOf<Key extends string>(filters: Record<Key, { label: string }>): Record<Key, string> {
+  const entries = Object.entries<{ label: string }>(filters);
+  return Object.fromEntries(entries.map(([key, { label }]) => [key, label])) as Record<Key, string>;
+}
+
+interface FilterSelectProps<Key extends string> {
+  label: string;
+  value: Key | '';
+  options: Record<Key, string>;
+  onChange: (value: Key | '') => void;
+}
+
+function FilterSelect<Key extends string>({ label, value, options, onChange }: FilterSelectProps<Key>) {
+  return (
+    <label className={`search-filter ${value ? 'is-active' : ''}`}>
+      <span>{label}</span>
+      <select value={value} onChange={(event) => onChange(event.target.value as Key | '')}>
+        <option value="">Any</option>
+        {Object.entries<string>(options).map(([key, text]) => (
+          <option key={key} value={key}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
+  search,
   rootPath,
   rootDisplayName,
-  query,
-  onQueryChange,
-  onRunSearch,
-  results,
-  loading,
-  truncated,
-  error,
   onOpenItem,
   onOpenFileLocation,
   onContextMenuItem,
-  onClose,
 }) => {
+  const { query, results, loading, truncated, error, filters } = search;
+  const { setQuery: onQueryChange, run: onRunSearch, close: onClose } = search;
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const pointerDownOnBackdrop = useRef(false);
   const lastSubmittedRef = useRef(query);
   const debounceRef = useRef<number | null>(null);
@@ -189,10 +216,6 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
   }, []);
 
   useEffect(() => {
-    setActiveIndex(-1);
-  }, [results]);
-
-  useEffect(() => {
     if (query === lastSubmittedRef.current) return;
     if (debounceRef.current !== null) {
       window.clearTimeout(debounceRef.current);
@@ -202,7 +225,8 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
     }
     debounceRef.current = window.setTimeout(() => {
       lastSubmittedRef.current = query;
-      onRunSearch(query);
+      setActiveIndex(-1);
+      void onRunSearch(query);
     }, 260);
     return () => {
       if (debounceRef.current !== null) {
@@ -211,10 +235,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
     };
   }, [onRunSearch, query]);
 
-  useEffect(() => {
-    if (activeIndex < 0) return;
-    rowRefs.current.get(activeIndex)?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex]);
+  const { scrollRef, listRef, range } = useVirtualItems<HTMLDivElement, HTMLDivElement>({
+    count: results.length,
+    focusIndex: activeIndex,
+    focusKey: results[activeIndex]?.path ?? '',
+  });
 
   const triggerImmediateSearch = (targetQuery: string) => {
     if (debounceRef.current !== null) {
@@ -222,7 +247,8 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
       debounceRef.current = null;
     }
     lastSubmittedRef.current = targetQuery;
-    onRunSearch(targetQuery);
+    setActiveIndex(-1);
+    void onRunSearch(targetQuery);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -266,10 +292,13 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
   };
 
   const matchLabel = useMemo(() => {
-    if (loading) return 'Searching…';
-    if (!query.trim() && results.length === 0) return '';
-    return `${results.length} ${results.length === 1 ? 'match' : 'matches'}`;
-  }, [loading, query, results.length]);
+    if (!loading && !query.trim() && results.length === 0) return '';
+    const matches = `${results.length.toLocaleString()} ${results.length === 1 ? 'match' : 'matches'}`;
+    if (!loading) return matches;
+    return search.scanned > 0
+      ? `Searching… ${matches} in ${search.scanned.toLocaleString()} items`
+      : 'Searching…';
+  }, [loading, query, results.length, search.scanned]);
 
   return (
     <div
@@ -366,6 +395,32 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           </button>
         </form>
 
+        <div className="search-filters">
+          <FilterSelect
+            label="Type"
+            value={filters.kind}
+            options={KIND_FILTERS}
+            onChange={(kind) => search.changeFilters({ ...filters, kind })}
+          />
+          <FilterSelect
+            label="Modified"
+            value={filters.date}
+            options={labelsOf(DATE_FILTERS)}
+            onChange={(date) => search.changeFilters({ ...filters, date })}
+          />
+          <FilterSelect
+            label="Size"
+            value={filters.size}
+            options={labelsOf(SIZE_FILTERS)}
+            onChange={(size) => search.changeFilters({ ...filters, size })}
+          />
+          {loading && (
+            <button type="button" className="ghost-btn search-stop-btn" onClick={search.cancel}>
+              Stop
+            </button>
+          )}
+        </div>
+
         <div className="search-status-bar">
           <div className="search-match-meta">
             {matchLabel && <span>{matchLabel}</span>}
@@ -392,7 +447,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           </div>
         )}
 
-        <div className="search-results-list" role="listbox" aria-label="Search results">
+        <div className="search-results-list" ref={scrollRef} role="listbox" aria-label="Search results">
           {loading && results.length === 0 && (
             <div className="search-empty-state">
               <Loader2 size={20} className="spin" />
@@ -411,63 +466,64 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
             </div>
           )}
 
-          {results.map((item, idx) => {
-            const isActive = idx === activeIndex;
-            const relParent = getRelativeParentPath(item.path, rootPath);
-            const sizeLabel = item.kind === 'file' ? formatBytes(item.sizeBytes) : item.kind === 'folder' ? 'Folder' : 'Drive';
-            const dateLabel = formatDate(item.modifiedMs);
+          <div
+            ref={listRef}
+            className="search-results-rows"
+            style={{ paddingTop: range.before, paddingBottom: range.after }}
+          >
+            {results.slice(range.start, range.end).map((item, offset) => {
+              const idx = range.start + offset;
+              const isActive = idx === activeIndex;
+              const relParent = getRelativeParentPath(item.path, rootPath);
+              const sizeLabel = item.kind === 'file' ? formatBytes(item.sizeBytes) : item.kind === 'folder' ? 'Folder' : 'Drive';
+              const dateLabel = formatDate(item.modifiedMs);
 
-            return (
-              <div
-                key={item.path}
-                ref={(node) => {
-                  if (node) {
-                    rowRefs.current.set(idx, node);
-                  } else {
-                    rowRefs.current.delete(idx);
-                  }
-                }}
-                role="option"
-                aria-selected={isActive}
-                className={`search-result-row ${isActive ? 'is-active' : ''}`}
-                onPointerEnter={() => setActiveIndex(idx)}
-                onClick={() => onOpenItem(item)}
-                onContextMenu={(event) => {
-                  if (onContextMenuItem) {
-                    event.preventDefault();
-                    onContextMenuItem(item, event);
-                  }
-                }}
-              >
-                <span className="search-result-icon" aria-hidden="true">
-                  {renderItemIcon(item, 16)}
-                </span>
-                <div className="search-result-main">
-                  <div className="search-result-name">{renderHighlightedName(item.name, query)}</div>
-                  <div className="search-result-path" data-tooltip={item.path}>
-                    {relParent}
-                  </div>
-                </div>
-                <div className="search-result-meta">
-                  <span>{sizeLabel}</span>
-                  {dateLabel && <span className="search-result-date">{dateLabel}</span>}
-                </div>
-                <button
-                  type="button"
-                  className="ghost-btn search-locate-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenFileLocation(item);
+              return (
+                <div
+                  key={item.path}
+                  data-virtual-item
+                  role="option"
+                  aria-selected={isActive}
+                  className={`search-result-row ${isActive ? 'is-active' : ''}`}
+                  onPointerEnter={() => setActiveIndex(idx)}
+                  onClick={() => onOpenItem(item)}
+                  onContextMenu={(event) => {
+                    if (onContextMenuItem) {
+                      event.preventDefault();
+                      onContextMenuItem(item, event);
+                    }
                   }}
-                  data-tooltip="Open location"
-                  data-tooltip-detail="Navigate to parent folder and focus this item"
                 >
-                  <FolderSearch size={13} />
-                  <span>Open location</span>
-                </button>
-              </div>
-            );
-          })}
+                  <span className="search-result-icon" aria-hidden="true">
+                    {renderItemIcon(item, 16)}
+                  </span>
+                  <div className="search-result-main">
+                    <div className="search-result-name">{renderHighlightedName(item.name, query)}</div>
+                    <div className="search-result-path" data-tooltip={item.path}>
+                      {relParent}
+                    </div>
+                  </div>
+                  <div className="search-result-meta">
+                    <span>{sizeLabel}</span>
+                    {dateLabel && <span className="search-result-date">{dateLabel}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost-btn search-locate-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenFileLocation(item);
+                    }}
+                    data-tooltip="Open location"
+                    data-tooltip-detail="Navigate to parent folder and focus this item"
+                  >
+                    <FolderSearch size={13} />
+                    <span>Open location</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>

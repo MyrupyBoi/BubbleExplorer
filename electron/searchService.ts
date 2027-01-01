@@ -1,250 +1,178 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   THIS_PC_PATH,
   type FsItem,
+  type SearchKind,
   type SearchQueryOptions,
   type SearchResult,
 } from '../shared/types';
+import { addDetails, applyStat, isHiddenPath, readItems } from './directoryReader';
+import { searchWindowsIndex } from './windowsIndex';
 
-const DEFAULT_MAX_RESULTS = 400;
-const MAX_VISITED_ENTRIES = 50_000;
+const DEFAULT_MAX_RESULTS = 10_000;
+/** Folders read at the same time. */
+const CONCURRENCY = 8;
+const REPORT_EVERY_MS = 200;
 
-function isHiddenEntry(name: string): boolean {
-  return name.startsWith('.') || name.startsWith('$');
-}
+const words = (list: string): Set<string> => new Set(list.split(' '));
+const EXTENSIONS: Record<Exclude<SearchKind, 'folder'>, Set<string>> = {
+  document: words(
+    'txt md rtf log csv tsv pdf doc docx docm odt xls xlsx xlsm ods ppt pptx pptm odp epub one msg eml'
+  ),
+  image: words('png jpg jpeg jfif gif webp svg bmp ico tif tiff heic heif avif raw cr2 nef arw dng psd'),
+  video: words('mp4 m4v mkv mov avi wmv webm mpg mpeg flv ts m2ts 3gp'),
+  audio: words('mp3 wav flac ogg opus m4a aac wma aiff mid midi'),
+  archive: words('zip 7z rar tar gz tgz bz2 tbz xz txz zst cab iso'),
+  code: words(
+    'ts tsx js jsx mjs cjs json py rs go java kt cs c cc cpp cxx h hpp html htm css scss sass sql ps1 sh bat cmd xml yaml yml toml ini cfg php rb swift lua vue svelte'
+  ),
+};
 
-function escapeRegexChar(ch: string): string {
-  return ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+export interface SearchContext {
+  signal?: AbortSignal;
+  /** New matches since the last call, and how many entries have been looked at. */
+  onMatches?: (matches: FsItem[], scanned: number) => void;
+  /** The folders that "This PC" stands for. */
+  listRoots?: () => Promise<string[]>;
 }
 
 function compileSearchMatcher(rawQuery: string): (name: string) => boolean {
   const trimmed = rawQuery.trim();
-  if (trimmed.includes('*') || trimmed.includes('?')) {
-    let pattern = '^';
-    for (const ch of trimmed) {
-      if (ch === '*') {
-        pattern += '.*';
-      } else if (ch === '?') {
-        pattern += '.';
-      } else {
-        pattern += escapeRegexChar(ch);
-      }
-    }
-    pattern += '$';
-    const regex = new RegExp(pattern, 'i');
-    return (name: string) => regex.test(name);
+  if (/[*?]/.test(trimmed)) {
+    const pattern = trimmed
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*+/g, '.*')
+      .replace(/\?/g, '.');
+    const regex = new RegExp(`^${pattern}$`, 'i');
+    return (name) => regex.test(name);
   }
-
   const needle = trimmed.toLowerCase();
-  return (name: string) => name.toLowerCase().includes(needle);
+  return (name) => name.toLowerCase().includes(needle);
 }
 
-async function getDirectoryKey(dirPath: string): Promise<string | null> {
-  try {
-    return await fsp.realpath(dirPath);
-  } catch {
-    try {
-      const stat = await fsp.stat(dirPath);
-      if (stat.dev || stat.ino) {
-        return `${stat.dev}:${stat.ino}`;
-      }
-      return dirPath;
-    } catch {
-      return null;
-    }
-  }
+function hasKind(item: FsItem, kind: SearchKind): boolean {
+  if (kind === 'folder') return item.kind === 'folder';
+  return item.kind === 'file' && EXTENSIONS[kind].has(item.extension ?? '');
 }
 
-function toFsItem(
-  name: string,
-  fullPath: string,
-  isDir: boolean,
-  isSymlink: boolean,
-  stat: fs.Stats | null
-): FsItem {
-  const item: FsItem = {
-    name,
-    path: fullPath,
-    kind: isDir ? 'folder' : 'file',
-    isHidden: isHiddenEntry(name),
-    isSymlink,
-  };
-
-  if (!isDir) {
-    const ext = path.extname(name);
-    if (ext) {
-      item.extension = ext.slice(1).toLowerCase();
-    }
-  }
-
-  if (stat) {
-    if (!isDir) {
-      item.sizeBytes = stat.size;
-    }
-    item.modifiedMs = stat.mtimeMs;
-    item.createdMs = stat.birthtimeMs;
-    item.isReadOnly = (stat.mode & 0o222) === 0;
-  }
-
-  return item;
+/** Checks everything except the name. Loads size and date only when they matter. */
+async function passesFilters(item: FsItem, options: SearchQueryOptions): Promise<boolean> {
+  if (item.isHidden && !options.showHidden) return false;
+  if (options.foldersOnly && item.kind !== 'folder') return false;
+  if (options.kind && !hasKind(item, options.kind)) return false;
+  await addDetails(item);
+  const { modifiedAfter, minBytes, maxBytes } = options;
+  if (modifiedAfter !== undefined && !((item.modifiedMs ?? 0) >= modifiedAfter)) return false;
+  if (minBytes === undefined && maxBytes === undefined) return true;
+  const size = item.sizeBytes ?? -1;
+  return item.kind === 'file' && size >= (minBytes ?? 0) && size <= (maxBytes ?? Infinity);
 }
 
-function isIgnorableFsError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return (
-    code === 'EACCES' ||
-    code === 'EPERM' ||
-    code === 'ENOENT' ||
-    code === 'ELOOP' ||
-    code === 'ENOTDIR' ||
-    code === 'EBUSY'
-  );
-}
+const failure = (error: string): SearchResult => ({ ok: false, matches: [], truncated: false, error });
 
 /**
- * Recursively searches a directory tree using case-insensitive substring or `*`/`?` glob matching.
- * Guards against symlink cycles, skips unreadable folders silently, and caps results/visits.
+ * Searches names below a folder, or on all drives for "This PC", without regard to case. `*` and
+ * `?` are wildcards. Links to folders are found but not entered, so nothing is searched twice.
  */
-export async function searchDirectory(options: SearchQueryOptions): Promise<SearchResult> {
-  if (!options.rootPath || options.rootPath === THIS_PC_PATH) {
-    return {
-      ok: false,
-      matches: [],
-      truncated: false,
-      error: 'Navigate into a drive or folder before running deep search.',
-    };
-  }
-
-  const resolvedRoot = path.resolve(options.rootPath);
-  try {
-    const rootStat = await fsp.stat(resolvedRoot);
-    if (!rootStat.isDirectory()) {
-      return {
-        ok: false,
-        matches: [],
-        truncated: false,
-        error: 'Search root path is not a directory.',
-      };
+export async function searchDirectory(
+  options: SearchQueryOptions,
+  ctx: SearchContext = {}
+): Promise<SearchResult> {
+  const { signal } = ctx;
+  let roots: string[];
+  if (options.rootPath === THIS_PC_PATH && ctx.listRoots) {
+    roots = await ctx.listRoots();
+  } else if (!options.rootPath || options.rootPath === THIS_PC_PATH) {
+    return failure('Choose a folder to search in.');
+  } else {
+    roots = [path.resolve(options.rootPath)];
+    try {
+      if (!(await fs.stat(roots[0])).isDirectory()) {
+        return failure('Search root path is not a directory.');
+      }
+    } catch (err) {
+      return failure(`Cannot access search directory: ${err instanceof Error ? err.message : err}`);
     }
-  } catch (err) {
-    return {
-      ok: false,
-      matches: [],
-      truncated: false,
-      error: `Cannot access search directory: ${err instanceof Error ? err.message : String(err)}`,
-    };
   }
-
-  const trimmedQuery = options.query.trim();
-  if (!trimmedQuery) {
-    return {
-      ok: true,
-      matches: [],
-      truncated: false,
-    };
-  }
+  const query = options.query.trim();
+  if (!query) return { ok: true, matches: [], truncated: false };
 
   const maxResults =
-    typeof options.maxResults === 'number' &&
-    Number.isFinite(options.maxResults) &&
-    options.maxResults > 0
-      ? Math.floor(options.maxResults)
-      : DEFAULT_MAX_RESULTS;
-
-  const matcher = compileSearchMatcher(trimmedQuery);
-  const visitedDirs = new Set<string>();
-  const rootKey = await getDirectoryKey(resolvedRoot);
-  if (rootKey) {
-    visitedDirs.add(rootKey);
-  }
-
-  const queue: string[] = [resolvedRoot];
+    options.maxResults && options.maxResults > 0 ? Math.floor(options.maxResults) : DEFAULT_MAX_RESULTS;
+  const matchesName = compileSearchMatcher(query);
   const matches: FsItem[] = [];
+  const found = new Set<string>();
+  let scanned = 0;
+  let reported = 0;
+  let lastReport = Date.now();
   let truncated = false;
-  let visitedEntries = 0;
+  const isOver = (): boolean => truncated || signal?.aborted === true;
 
-  while (queue.length > 0) {
-    const currentDir = queue.shift()!;
-    let dirents: fs.Dirent[];
-
-    try {
-      dirents = await fsp.readdir(currentDir, { withFileTypes: true });
-    } catch (err) {
-      if (isIgnorableFsError(err)) {
-        continue;
-      }
-      continue;
-    }
-
-    for (const dirent of dirents) {
-      if (visitedEntries >= MAX_VISITED_ENTRIES) {
-        truncated = true;
-        break;
-      }
-      visitedEntries += 1;
-
-      const name = dirent.name;
-      if (!options.showHidden && isHiddenEntry(name)) {
-        continue;
-      }
-
-      const fullPath = path.join(currentDir, name);
-      const isSymlink = dirent.isSymbolicLink();
-      let isDir = dirent.isDirectory();
-      let stat: fs.Stats | null = null;
-
-      if (isSymlink) {
-        try {
-          stat = await fsp.stat(fullPath);
-          isDir = stat.isDirectory();
-        } catch {
-          // Broken symlink or permission error — skip silently
-          continue;
-        }
-      }
-
-      if (isDir) {
-        const dirKey = await getDirectoryKey(fullPath);
-        if (dirKey && !visitedDirs.has(dirKey)) {
-          visitedDirs.add(dirKey);
-          queue.push(fullPath);
-        }
-      }
-
-      if (options.foldersOnly && !isDir) {
-        continue;
-      }
-
-      if (!matcher(name)) {
-        continue;
-      }
-
-      if (matches.length >= maxResults) {
-        truncated = true;
-        break;
-      }
-
-      if (!stat) {
-        try {
-          stat = await fsp.stat(fullPath);
-        } catch {
-          stat = null;
-        }
-      }
-
-      matches.push(toFsItem(name, fullPath, isDir, isSymlink, stat));
-    }
-
-    if (truncated) {
-      break;
-    }
-  }
-
-  return {
-    ok: true,
-    matches,
-    truncated,
+  const report = (): void => {
+    if (!ctx.onMatches || Date.now() - lastReport < REPORT_EVERY_MS) return;
+    lastReport = Date.now();
+    ctx.onMatches(matches.slice(reported), scanned);
+    reported = matches.length;
   };
+  const consider = async (item: FsItem): Promise<void> => {
+    if (found.has(item.path) || !(await passesFilters(item, options))) return;
+    if (isOver() || found.has(item.path)) return;
+    if (matches.length >= maxResults) {
+      truncated = true;
+      return;
+    }
+    found.add(item.path);
+    matches.push(item);
+  };
+
+  // First in, first out, so that results near the starting folder come first.
+  const queue = [...roots];
+  let next = 0;
+  const walk = async (): Promise<void> => {
+    while (!isOver() && next < queue.length) {
+      const dir = queue[next];
+      next += 1;
+      if (next > 5000) queue.splice(0, next), (next = 0);
+      const items = await readItems(dir, { withDetails: false }).catch((): FsItem[] => []);
+      scanned += items.length;
+      for (const item of items) {
+        if (isOver()) return;
+        if (item.isHidden && !options.showHidden) continue;
+        if (item.kind === 'folder' && !item.isSymlink) queue.push(item.path);
+        if (matchesName(item.name)) await consider(item);
+      }
+      report();
+    }
+  };
+  const walkAll = async (): Promise<void> => {
+    // Folders that are being read can still add to the queue, so start over until it stays empty.
+    while (!isOver() && next < queue.length) await Promise.all(Array.from({ length: CONCURRENCY }, walk));
+  };
+  const askIndex = async (root: string): Promise<void> => {
+    for (const candidate of await searchWindowsIndex(root, query, signal)) {
+      if (isOver()) return;
+      // The index may be out of date.
+      const stat = await fs.stat(candidate).catch(() => null);
+      const name = path.basename(candidate);
+      if (!stat || !matchesName(name)) continue;
+      const item: FsItem = {
+        name,
+        path: candidate,
+        kind: stat.isDirectory() ? 'folder' : 'file',
+        isHidden: await isHiddenPath(candidate),
+      };
+      if (item.kind === 'file') item.extension = path.extname(name).slice(1).toLowerCase() || undefined;
+      applyStat(item, stat);
+      await consider(item);
+      report();
+    }
+  };
+
+  // The index answers quickly. Walking the folders then adds what it doesn't cover.
+  const indexStop = new AbortController();
+  const walking = walkAll().finally(() => indexStop.abort());
+  await Promise.all([walking, ...roots.map(askIndex)]);
+  if (signal?.aborted) return { ok: true, matches: [], truncated: false };
+  return { ok: true, matches, truncated };
 }

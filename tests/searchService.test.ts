@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchDirectory } from '../electron/searchService';
 import { THIS_PC_PATH } from '../shared/types';
 
@@ -146,5 +146,65 @@ describe('searchService', () => {
     });
     expect(missingRes.ok).toBe(false);
     expect(missingRes.error).toBeTruthy();
+  });
+
+  const all = { query: '*', showHidden: true, foldersOnly: false };
+
+  it('searches every drive for This PC and never reports an item twice', async () => {
+    const result = await searchDirectory(
+      { ...all, rootPath: THIS_PC_PATH, query: '*.ts' },
+      { listRoots: async () => [path.join(tmpDir, 'src'), tmpDir] }
+    );
+    const paths = result.matches.map((match) => match.path);
+    expect(paths.length).toBeGreaterThan(1);
+    expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it('filters by kind, size and date', async () => {
+    const old = path.join(tmpDir, 'old.png');
+    await fs.writeFile(old, Buffer.alloc(3000));
+    await fs.utimes(old, new Date(2001, 0, 1), new Date(2001, 0, 1));
+    await fs.writeFile(path.join(tmpDir, 'new.png'), Buffer.alloc(10));
+    const names = async (filters: object) =>
+      (await searchDirectory({ ...all, rootPath: tmpDir, ...filters })).matches
+        .map((match) => match.name)
+        .sort();
+    expect(await names({ kind: 'image' })).toEqual(['new.png', 'old.png']);
+    expect(await names({ kind: 'image', minBytes: 1000 })).toEqual(['old.png']);
+    expect(await names({ kind: 'image', maxBytes: 1000 })).toEqual(['new.png']);
+    expect(await names({ kind: 'image', modifiedAfter: Date.now() - 60_000 })).toEqual(['new.png']);
+    expect(await names({ kind: 'folder', query: 'src' })).toEqual(['src']);
+  });
+
+  it('reports matches while it runs and stops when cancelled', async () => {
+    for (let index = 0; index < 60; index += 1) {
+      const dir = path.join(tmpDir, 'deep', ...Array<string>(index % 30).fill('d'), `n${index}`);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'hit.txt'), '');
+    }
+    const clock = vi.spyOn(Date, 'now');
+    let time = 0;
+    clock.mockImplementation(() => (time += 1000));
+    const abort = new AbortController();
+    const parts: string[] = [];
+    const options = { ...all, rootPath: tmpDir, query: 'hit' };
+    const complete = await searchDirectory(options, {
+      onMatches: (matches) => parts.push(...matches.map((match) => match.path)),
+    });
+    expect(complete.matches).toHaveLength(60);
+    expect(parts.length).toBeGreaterThan(50);
+    expect(new Set(parts).size).toBe(parts.length);
+
+    let calls = 0;
+    const stopped = await searchDirectory(options, {
+      signal: abort.signal,
+      onMatches: () => {
+        calls += 1;
+        abort.abort();
+      },
+    });
+    clock.mockRestore();
+    expect(stopped.matches).toEqual([]);
+    expect(calls).toBeLessThanOrEqual(8);
   });
 });
