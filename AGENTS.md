@@ -116,7 +116,7 @@ BubbleExplorer/
     ├── fileDialogs.test.ts           # Client-side Windows filename validator edge cases
     ├── fsOperations.test.ts          # CRUD, copy/move conflicts, keepBoth, trash, undo
     ├── fsService.test.ts             # Listing, path expansion, properties, checksum, DirectoryWatcher
-    ├── ideService.test.ts            # Arg template substitution & cmd.exe quoting
+    ├── ideService.test.ts            # Arg template substitution, cmd.exe quoting, Antigravity IDE detection
     ├── keybinds.test.ts              # Normalization, display formatting, zero conflicts across 43 actions
     ├── orbitLayout.test.ts           # Modulo wrapping, 6 o'clock focus, endless ring, easing, top fade, tints
     ├── searchService.test.ts         # Recursive search, wildcards, hidden/foldersOnly, truncation

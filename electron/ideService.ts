@@ -124,15 +124,16 @@ const IDE_PRESET_DEFINITIONS: IdePresetDefinition[] = [
   },
   {
     id: 'antigravity',
-    name: 'Antigravity',
-    executable: 'agy',
+    name: 'Antigravity IDE',
+    // `Antigravity\Antigravity.exe` and the `antigravity` / `agy` commands belong to the separate
+    // agent app and CLI, so they must never be used as fallbacks for the editor.
+    executable: 'agy-ide',
     argsTemplate: ['{path}'],
-    commandNames: ['agy', 'antigravity'],
+    commandNames: ['agy-ide', 'antigravity-ide'],
     candidatePaths: () =>
       compact([
-        envPath(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'Antigravity.exe'),
-        envPath(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe'),
-        envPath(process.env.ProgramFiles, 'Antigravity', 'Antigravity.exe'),
+        envPath(process.env.LOCALAPPDATA, 'Programs', 'Antigravity IDE', 'Antigravity IDE.exe'),
+        envPath(process.env.ProgramFiles, 'Antigravity IDE', 'Antigravity IDE.exe'),
       ]),
   },
   {
