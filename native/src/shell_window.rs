@@ -203,7 +203,13 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
     let window = HiddenWindow::new(true)?;
     let app = if owner(args).is_invalid() { window.0 } else { owner(args) };
     let location = PidlVariant::new(&folder);
-    let object: IDispatch = FolderWindow { folder, hwnd: app, found: found.clone() }.into();
+    let inner: IDispatch = FolderWindow { folder, hwnd: window.0, found: found.clone() }.into();
+    let _ = app;
+    let object = spy(inner);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+        SetWindowLongPtrW(window.0, GWLP_WNDPROC, log_message as usize as isize);
+    }
 
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
@@ -231,7 +237,61 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
         }
     }
     let found = found.borrow();
-    Ok(json!({ "asked": found.asked, "items": found.items, "trace": found.trace }))
+    let spied = SPIED.lock().unwrap().clone();
+    Ok(json!({ "items": found.items, "trace": found.trace, "spied": spied }))
+}
+
+static SPIED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+unsafe extern "system" fn log_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    SPIED.lock().unwrap().push(format!("msg {msg:#x} {:#x} {:#x}", w.0, l.0));
+    windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l)
+}
+
+#[repr(C)]
+struct Spy {
+    vtable: *const [usize; 7],
+    count: std::sync::atomic::AtomicU32,
+    inner: IDispatch,
+}
+unsafe extern "system" fn spy_query(this: *mut Spy, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    let result = if *iid == IUnknown::IID || *iid == IDispatch::IID {
+        (*this).count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *out = this as *mut c_void;
+        HRESULT(0)
+    } else {
+        (*this).inner.query(iid, out)
+    };
+    SPIED.lock().unwrap().push(format!("qi {:?} {:#x}", *iid, result.0));
+    result
+}
+unsafe extern "system" fn spy_add(this: *mut Spy) -> u32 {
+    (*this).count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+unsafe extern "system" fn spy_release(this: *mut Spy) -> u32 {
+    (*this).count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1
+}
+unsafe extern "system" fn spy_type_count(_: *mut Spy, count: *mut u32) -> HRESULT {
+    *count = 0;
+    HRESULT(0)
+}
+unsafe extern "system" fn spy_type(_: *mut Spy, _: u32, _: u32, _: *mut *mut c_void) -> HRESULT { E_NOTIMPL }
+unsafe extern "system" fn spy_names(_: *mut Spy, _: *const GUID, names: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> HRESULT {
+    SPIED.lock().unwrap().push(format!("name {:?}", (*names).to_string()));
+    E_NOTIMPL
+}
+unsafe extern "system" fn spy_invoke(_: *mut Spy, id: i32, _: *const GUID, _: u32, _: u16, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> HRESULT {
+    SPIED.lock().unwrap().push(format!("invoke {id}"));
+    E_NOTIMPL
+}
+/// Leaks on purpose: this is an experiment in a process of its own.
+fn spy(inner: IDispatch) -> IDispatch {
+    let vtable = Box::leak(Box::new([
+        spy_query as usize, spy_add as usize, spy_release as usize, spy_type_count as usize,
+        spy_type as usize, spy_names as usize, spy_invoke as usize,
+    ]));
+    let object = Box::leak(Box::new(Spy { vtable, count: 1.into(), inner }));
+    unsafe { IDispatch::from_raw(object as *mut Spy as *mut c_void) }
 }
 
 pub fn probe(args: &Value) -> Outcome {
