@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeOrbitSlots, wrapIndex } from '../src/utils/orbitLayout';
+import { computeOrbitSlots, getBubblePurpleTint, wrapIndex } from '../src/utils/orbitLayout';
 
 describe('orbitLayout', () => {
   it('wraps negative and overflowing indices safely', () => {
@@ -14,14 +14,14 @@ describe('orbitLayout', () => {
     expect(computeOrbitSlots(0, 0, 10, 250, 180)).toEqual([]);
   });
 
-  it('places focused item strictly at 12 o clock', () => {
+  it('places focused item strictly at 6 o clock under the parent directory', () => {
     const slots = computeOrbitSlots(4, 2, 10, 200, 150);
     const focused = slots.find((s) => s.isFocused);
     expect(focused).toBeDefined();
     expect(focused?.itemIndex).toBe(2);
-    expect(focused?.angleRad).toBeCloseTo(-Math.PI / 2, 5);
+    expect(focused?.angleRad).toBeCloseTo(Math.PI / 2, 5);
     expect(focused?.x).toBeCloseTo(0, 5);
-    expect(focused?.y).toBeCloseTo(-150, 5);
+    expect(focused?.y).toBeCloseTo(150, 5);
     expect(focused?.opacity).toBe(1);
     expect(focused?.zIndex).toBe(50);
   });
@@ -41,5 +41,57 @@ describe('orbitLayout', () => {
     expect(indices).toContain(49);
     expect(indices).toContain(0);
     expect(indices).toContain(1);
+  });
+
+  it('fades upper-hemisphere slots and layers them behind the top veil', () => {
+    const slots = computeOrbitSlots(8, 0, 10, 240, 180);
+    const upper = slots.filter((s) => s.y < -10);
+    const lowerNonFocused = slots.filter((s) => s.y >= 0 && !s.isFocused);
+
+    expect(upper.length).toBeGreaterThan(0);
+    expect(lowerNonFocused.length).toBeGreaterThan(0);
+
+    const maxUpperOpacity = Math.max(...upper.map((s) => s.opacity));
+    const minLowerOpacity = Math.min(...lowerNonFocused.map((s) => s.opacity));
+    expect(maxUpperOpacity).toBeLessThan(minLowerOpacity);
+
+    for (const slot of upper) {
+      expect(slot.zIndex).toBeLessThan(28);
+    }
+    for (const slot of lowerNonFocused) {
+      expect(slot.zIndex).toBeGreaterThanOrEqual(30);
+    }
+  });
+
+  it('dissolves the topmost edge slot in virtualized rings nearly to invisible', () => {
+    const slots = computeOrbitSlots(30, 0, 10, 260, 190);
+    const maxAbsOffset = Math.max(...slots.map((s) => Math.abs(s.offset)));
+    const edgeSlots = slots.filter((s) => Math.abs(s.offset) === maxAbsOffset);
+
+    expect(edgeSlots.length).toBeGreaterThan(0);
+    for (const slot of edgeSlots) {
+      expect(slot.opacity).toBeLessThan(0.1);
+    }
+  });
+
+  it('assigns deterministic purple tints with both black and purple variants', () => {
+    const samplePaths = [
+      'C:\\Users\\Demo\\Documents',
+      'C:\\Users\\Demo\\Downloads',
+      'C:\\Users\\Demo\\Projects',
+      'C:\\Users\\Demo\\Pictures',
+      'C:\\Users\\Demo\\Videos',
+      'C:\\Users\\Demo\\Music',
+      'C:\\Users\\Demo\\Desktop',
+      'C:\\Users\\Demo\\AppData',
+      'C:\\Windows\\System32',
+      'D:\\Games',
+    ];
+
+    const tints = samplePaths.map((p) => getBubblePurpleTint(p));
+    // Deterministic across repeated calls and case-insensitive
+    expect(tints).toEqual(samplePaths.map((p) => getBubblePurpleTint(p.toUpperCase())));
+    expect(tints.some((t) => t === 'none')).toBe(true);
+    expect(tints.some((t) => t === 'soft' || t === 'deep')).toBe(true);
   });
 });

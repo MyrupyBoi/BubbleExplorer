@@ -23,13 +23,13 @@ function createWindow(): void {
     minWidth: 840,
     minHeight: 620,
     show: false,
-    backgroundColor: '#070b14',
+    backgroundColor: '#000000',
     titleBarStyle: process.platform === 'win32' ? 'hidden' : 'default',
     titleBarOverlay:
       process.platform === 'win32'
         ? {
-            color: '#070b14',
-            symbolColor: '#cbd5e1',
+            color: '#000000',
+            symbolColor: '#a1a1aa',
             height: 44,
           }
         : undefined,

@@ -14,7 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { THIS_PC_PATH, type AnimationSpeed, type FsItem } from '../../shared/types';
-import { computeOrbitSlots } from '../utils/orbitLayout';
+import { computeOrbitSlots, getBubblePurpleTint } from '../utils/orbitLayout';
 import type { TransitionDirection } from '../hooks/useDirectory';
 
 export interface BubbleOrbitProps {
@@ -190,9 +190,41 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id="focusBeam" x1="0%" y1="100%" x2="0%" y2="0%">
-              <stop offset="0%" stopColor="rgba(56, 189, 248, 0.08)" />
-              <stop offset="100%" stopColor="rgba(56, 189, 248, 0.72)" />
+            <linearGradient
+              id="focusBeam"
+              gradientUnits="userSpaceOnUse"
+              x1={0}
+              y1={0}
+              x2={0}
+              y2={focusedSlot?.y ?? radiusY}
+            >
+              <stop offset="0%" stopColor="rgba(168, 85, 247, 0.12)" />
+              <stop offset="100%" stopColor="rgba(192, 132, 252, 0.78)" />
+            </linearGradient>
+            <linearGradient
+              id="orbitRingOuterFade"
+              gradientUnits="userSpaceOnUse"
+              x1={0}
+              y1={-radiusY}
+              x2={0}
+              y2={radiusY}
+            >
+              <stop offset="0%" stopColor="rgba(168, 85, 247, 0)" />
+              <stop offset="42%" stopColor="rgba(161, 161, 170, 0.06)" />
+              <stop offset="72%" stopColor="rgba(168, 85, 247, 0.18)" />
+              <stop offset="100%" stopColor="rgba(192, 132, 252, 0.34)" />
+            </linearGradient>
+            <linearGradient
+              id="orbitRingInnerFade"
+              gradientUnits="userSpaceOnUse"
+              x1={0}
+              y1={-radiusY * 0.62}
+              x2={0}
+              y2={radiusY * 0.62}
+            >
+              <stop offset="0%" stopColor="rgba(168, 85, 247, 0)" />
+              <stop offset="48%" stopColor="rgba(168, 85, 247, 0.05)" />
+              <stop offset="100%" stopColor="rgba(168, 85, 247, 0.18)" />
             </linearGradient>
           </defs>
           <ellipse
@@ -201,6 +233,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             rx={radiusX}
             ry={radiusY}
             className="orbit-ring-outer"
+            stroke="url(#orbitRingOuterFade)"
           />
           <ellipse
             cx={0}
@@ -208,6 +241,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             rx={radiusX * 0.62}
             ry={radiusY * 0.62}
             className="orbit-ring-inner"
+            stroke="url(#orbitRingInnerFade)"
           />
           {focusedSlot && (
             <line
@@ -221,6 +255,9 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             />
           )}
         </svg>
+
+        {/* Top fade veil dissolving upper-hemisphere bubbles into black */}
+        <div className="orbit-top-fade" aria-hidden="true" />
 
         {/* Center Bubble ("This PC" or active folder) */}
         <button
@@ -250,6 +287,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
             if (!item) return null;
 
             const isFocused = slot.isFocused;
+            const purpleTint = getBubblePurpleTint(item.path);
             const driveRatio =
               item.kind === 'drive' &&
               item.driveMeta?.totalBytes &&
@@ -270,7 +308,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
               <button
                 key={item.path}
                 type="button"
-                className={`orbit-bubble kind-${item.kind} ${isFocused ? 'is-focused' : ''}`}
+                className={`orbit-bubble kind-${item.kind} tint-${purpleTint} ${isFocused ? 'is-focused' : ''}`}
                 style={{
                   transform: `translate(${slot.x}px, ${slot.y}px) translate(-50%, -50%) scale(${slot.scale})`,
                   opacity: slot.opacity,
