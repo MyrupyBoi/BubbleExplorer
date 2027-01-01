@@ -13,7 +13,7 @@ export interface OrbitSlot {
   y: number;
   /** Scale multiplier for visual depth hierarchy. */
   scale: number;
-  /** Opacity multiplier (upper hemisphere fades smoothly into black above the parent). */
+  /** Opacity multiplier (reaches exactly 0 once a bubble is above the parent directory bubble). */
   opacity: number;
   /** CSS z-index so upper bubbles sit behind the fade veil and focused bubble stays on top. */
   zIndex: number;
@@ -44,6 +44,19 @@ export function getBubblePurpleTint(key: string): BubblePurpleTint {
   return 'none';
 }
 
+/** Largest gap between neighbours, so folders with few items keep them beside the parent, not above it. */
+const MAX_STEP_ANGLE = Math.PI / 3;
+
+/**
+ * Opacity of a non-focused bubble at vertical offset `y`: brightest at the bottom
+ * of the ring, fully transparent from the parent bubble's top edge upward.
+ */
+export function getOrbitOpacity(y: number, radiusY: number, parentRadius: number): number {
+  const t = (y + parentRadius) / (radiusY + parentRadius);
+  if (t <= 0) return 0;
+  return 0.95 * Math.pow(Math.min(1, t), 0.7);
+}
+
 /**
  * Computes orbital ring coordinates for the current window of visible bubbles.
  *
@@ -51,15 +64,17 @@ export function getBubblePurpleTint(key: string): BubblePurpleTint {
  *   directory at 6 o'clock (`Math.PI / 2`).
  * - Next (`offset > 0`) flows right/counter-clockwise from the bottom; previous
  *   (`offset < 0`) flows left/clockwise from the bottom.
- * - Bubbles in the upper hemisphere (`y < 0`) fade toward black and sit behind
- *   the top fade veil (`zIndex < 28`), emerging into view as the user scrolls.
+ * - Bubbles in the upper hemisphere (`y < 0`) sit behind the top fade veil
+ *   (`zIndex < 28`) and are fully transparent once their center passes the top
+ *   edge of the parent bubble (`y <= -parentRadius`).
  */
 export function computeOrbitSlots(
   totalItems: number,
   selectedIndex: number,
   maxVisible: number,
   radiusX: number,
-  radiusY: number
+  radiusY: number,
+  parentRadius: number
 ): OrbitSlot[] {
   if (totalItems <= 0) return [];
 
@@ -70,7 +85,7 @@ export function computeOrbitSlots(
 
   const halfBefore = Math.floor((visibleCount - 1) / 2);
   const halfAfter = visibleCount - 1 - halfBefore;
-  const stepAngle = (Math.PI * 2) / visibleCount;
+  const stepAngle = Math.min(MAX_STEP_ANGLE, (Math.PI * 2) / visibleCount);
   const baseAngle = Math.PI / 2;
 
   const slots: OrbitSlot[] = [];
@@ -92,18 +107,7 @@ export function computeOrbitSlots(
     const isFocused = offset === 0;
     const scale = isFocused ? 1.16 : Math.max(0.74, 1 - distRatio * 0.24);
 
-    let opacity = 1;
-    if (!isFocused) {
-      if (isVirtualized) {
-        if (absOffset === maxOffset) {
-          opacity = 0.03;
-        } else {
-          opacity = Math.min(0.95, Math.max(0.08, 0.08 + Math.pow(progress, 1.35) * 0.87));
-        }
-      } else {
-        opacity = Math.min(0.95, Math.max(0.28, 0.28 + Math.pow(progress, 1.25) * 0.67));
-      }
-    }
+    const opacity = isFocused ? 1 : getOrbitOpacity(y, radiusY, parentRadius);
 
     let zIndex: number;
     if (isFocused) {

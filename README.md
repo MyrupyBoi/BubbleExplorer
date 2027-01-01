@@ -10,7 +10,7 @@ Every time you launch BubbleExplorer, you start at the root **"This PC"** hub wi
 - **Editable Address Bar**: Click empty bar space or press `Ctrl+L` / `Alt+D` / `F4` to type paths directly with `%ENV_VAR%` and `~` expansion.
 - **Quick Access Sidebar (`Ctrl+B`)**: System locations (`This PC`, `Home`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Music`, `Videos`, `Recycle Bin`), pinned folders (deduplicated from Recent), and capped recent folders (max 8) with drag-and-drop move/copy targets.
 - **Three View Modes & Universal Sorting**:
-  - **Orbit (`Ctrl+1`)**: Signature radial bubble ring with **6 o'clock bottom focus**, glowing purple beam, top fade-to-black veil, deterministic obsidian/purple bubble tints, and responsive compact scaling for narrow windows.
+  - **Orbit (`Ctrl+1`)**: Signature radial bubble ring with **6 o'clock bottom focus**, glowing purple beam, bubbles that fade fully out of view once scrolled above the parent, deterministic obsidian/purple bubble tints, and responsive compact scaling for narrow windows.
   - **Details (`Ctrl+2`)**: Sortable multi-column table (`Name`, `Date Modified`, `Type`, `Size`) with natural alphanumeric sorting, checkboxes, inline flags, and drive capacity bars.
   - **Grid (`Ctrl+3`)**: Responsive tiles with live lazy-loaded image thumbnails (`object-fit: contain`), selection checkboxes, and drive meters.
 - **File & Folder CRUD**: New Folder (`Ctrl+Shift+N`), New File (`Ctrl+N`) with starter templates (`.txt`, `.md`, `.json`, `.ts`, `.ps1`, `.bat`), Rename (`F2`) with automatic stem selection (excluding extension) and live Windows filename validation (`<>:"/\|?*`, reserved DOS names).

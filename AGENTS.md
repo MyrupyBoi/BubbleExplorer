@@ -11,7 +11,7 @@ This document is the authoritative architectural guide for AI coding agents (Ant
 Do **not** break these core invariants unless the user explicitly asks to change them:
 
 1. **Always starts at `"This PC"`**: Every launch initializes `currentPath` to `THIS_PC_PATH` (`'__THIS_PC__'`), displaying all ready system drives orbiting the center `"This PC"` bubble. Do not persist the last-visited directory across restarts.
-2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and dissolve softly into the `#000000` background.
+2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and fade to **fully invisible** (`opacity: 0`, non-interactive) by the time they are above the parent bubble.
 3. **Obsidian & Purple Theme Palette**: Preserve the strict black/purple glassmorphic theme (`#000000`, `#050507`, `rgba(9,9,13,0.84)`, `#a855f7`, `#c084fc`, `#581c87`, `#34d399`, `#fbbf24`, `#fb7185`) with zero unthemed white borders or scrollbars.
 4. **Scroll & Keyboard-First Navigation**:
    - Mouse scroll wheel (`WheelDown` / `WheelUp`) and arrow keys rotate the ring smoothly in Orbit view (`captureWheel` is disabled in Details/Grid views so native scrolling works).
@@ -207,6 +207,7 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
   - `offset === 0` (focused item) is always anchored directly beneath the parent at **`Math.PI / 2` (6 o'clock)** with `scale: 1.16`, `opacity: 1`, `zIndex: 50`.
   - Upper-hemisphere slots (`y < 0`) receive `zIndex < 28` so they glide behind `.orbit-top-fade` and emerge smoothly as the user scrolls.
   - Lower non-focused slots use `zIndex >= 30`.
+  - `getOrbitOpacity()` reaches exactly `0` at the parent bubble's top edge (`y <= -parentRadius`); `BubbleOrbit.tsx` marks those slots `.is-out-of-view` (`visibility: hidden`). `PARENT_RADIUS*` constants there must match `.center-bubble` sizes in `global.css`.
   - `getBubblePurpleTint(key)` deterministically hashes paths to `'none'`, `'soft'`, or `'deep'`.
 - `BubbleOrbit.tsx` measures the stage via `ResizeObserver`, derives `radiusX`/`radiusY`, and adds `.is-compact-stage` when `width < 680 || height < 480` so the focused pill, center bubble, and sibling orbs scale cleanly without overlapping even at `960x660` with both side panes open.
 - CSS responsive breakpoints in `src/styles/global.css` (`1040px` and `880px`) tighten side panes, balance Details columns, keep the Address Bar breadcrumbs truncated cleanly before actions, and keep `.action-hud` on a single horizontal line.

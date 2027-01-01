@@ -114,6 +114,27 @@ def find_chrome_executable() -> Optional[str]:
     return None
 
 
+def check_bubbles_hidden_above_parent(page: Page, context: str) -> None:
+    info = page.evaluate(
+        """() => {
+            const parentTop = document.querySelector('.center-bubble').getBoundingClientRect().top;
+            const bubbles = Array.from(document.querySelectorAll('.orbit-bubble')).map(el => {
+                const r = el.getBoundingClientRect();
+                const cs = getComputedStyle(el);
+                return { above: r.top + r.height / 2 <= parentTop, opacity: Number(cs.opacity), vis: cs.visibility };
+            });
+            return {
+                above: bubbles.filter(b => b.above).length,
+                shown: bubbles.filter(b => b.vis === 'visible').length,
+                leaks: bubbles.filter(b => b.above && (b.opacity > 0 || b.vis !== 'hidden')),
+            };
+        }"""
+    )
+    assert info["above"] > 0, f"[{context}] Expected bubbles above the parent to check: {info}"
+    assert info["shown"] >= 3, f"[{context}] Expected visible bubbles around the parent: {info}"
+    assert not info["leaks"], f"[{context}] Bubbles still visible above the parent: {info['leaks']}"
+
+
 def navigate_via_address_bar(page: Page, path_str: str) -> None:
     page.keyboard.press("Control+l")
     inp = page.locator("input.address-input")
@@ -227,6 +248,13 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         navigate_via_address_bar(page, str(sandbox_root))
         page.locator("text=EmptyFolder").first.wait_for(state="visible", timeout=5000)
         check_action_hud_single_line(page, "1280x820 orbit")
+        check_bubbles_hidden_above_parent(page, "1280x820 orbit")
+        page.mouse.move(640, 300)
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(500)
+        check_bubbles_hidden_above_parent(page, "1280x820 orbit after scroll")
+        page.mouse.wheel(0, -120)
+        page.wait_for_timeout(500)
         maybe_shot(page, shots_dir, "02_sandbox_orbit_1280x820.png")
 
         # Pin / unpin & Recent deduplication
@@ -438,6 +466,7 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.wait_for_timeout(400)
         check_breadcrumb_no_overlap(page, "960x660 orbit")
         check_action_hud_single_line(page, "960x660 orbit")
+        check_bubbles_hidden_above_parent(page, "960x660 orbit")
         maybe_shot(page, shots_dir, "08_compact_960x660_orbit.png")
 
         # Verify focused pill clear of neighbor orbs horizontally inside compact stage

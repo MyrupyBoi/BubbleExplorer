@@ -523,15 +523,22 @@ textarea:focus-visible {
   transition:
     transform 340ms var(--orbit-spring),
     opacity 260ms ease,
-    filter 200ms ease;
+    filter 200ms ease,
+    visibility 260ms;
 }
 
 .speed-fast .orbit-bubble {
-  transition-duration: 180ms, 150ms, 120ms;
+  transition-duration: 180ms, 150ms, 120ms, 150ms;
 }
 
 .speed-reduced .orbit-bubble {
   transition-duration: 0ms;
+}
+
+/* Scrolled above the parent: invisible, and not hoverable, clickable, or tabbable */
+.orbit-bubble.is-out-of-view {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .bubble-node-content {

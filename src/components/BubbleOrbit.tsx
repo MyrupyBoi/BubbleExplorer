@@ -31,6 +31,10 @@ import {
 } from '../utils/sortAndFilter';
 import type { TransitionDirection } from '../hooks/useDirectory';
 
+/** Half the `.center-bubble` diameter in global.css (regular / compact stage). */
+const PARENT_RADIUS = 79;
+const PARENT_RADIUS_COMPACT = 63;
+
 const EMPTY_PATHS: ReadonlySet<string> = new Set();
 
 export interface BubbleOrbitProps {
@@ -174,9 +178,19 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
     return Math.max(145, maxRy);
   }, [isCompactStage, stageSize.height]);
 
+  const parentRadius = isCompactStage ? PARENT_RADIUS_COMPACT : PARENT_RADIUS;
+
   const slots = useMemo(
-    () => computeOrbitSlots(items.length, selectedIndex, maxVisibleBubbles, radiusX, radiusY),
-    [items.length, selectedIndex, maxVisibleBubbles, radiusX, radiusY]
+    () =>
+      computeOrbitSlots(
+        items.length,
+        selectedIndex,
+        maxVisibleBubbles,
+        radiusX,
+        radiusY,
+        parentRadius
+      ),
+    [items.length, selectedIndex, maxVisibleBubbles, radiusX, radiusY, parentRadius]
   );
 
   const focusedSlot = slots.find((s) => s.isFocused);
@@ -455,6 +469,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
                   `kind-${item.kind}`,
                   `tint-${purpleTint}`,
                   isFocused ? 'is-focused' : '',
+                  slot.opacity === 0 ? 'is-out-of-view' : '',
                   isSelected ? 'is-selected' : '',
                   isCut ? 'is-cut' : '',
                   isDropTarget ? 'is-drop-target' : '',

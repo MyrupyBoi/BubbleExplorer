@@ -11,11 +11,11 @@ describe('orbitLayout', () => {
   });
 
   it('returns empty array when there are no items', () => {
-    expect(computeOrbitSlots(0, 0, 10, 250, 180)).toEqual([]);
+    expect(computeOrbitSlots(0, 0, 10, 250, 180, 79)).toEqual([]);
   });
 
   it('places focused item strictly at 6 o clock under the parent directory', () => {
-    const slots = computeOrbitSlots(4, 2, 10, 200, 150);
+    const slots = computeOrbitSlots(4, 2, 10, 200, 150, 79);
     const focused = slots.find((s) => s.isFocused);
     expect(focused).toBeDefined();
     expect(focused?.itemIndex).toBe(2);
@@ -27,14 +27,14 @@ describe('orbitLayout', () => {
   });
 
   it('displays all items when count <= maxVisible', () => {
-    const slots = computeOrbitSlots(6, 0, 10, 240, 180);
+    const slots = computeOrbitSlots(6, 0, 10, 240, 180, 79);
     expect(slots).toHaveLength(6);
     const uniqueIndices = new Set(slots.map((s) => s.itemIndex));
     expect(uniqueIndices.size).toBe(6);
   });
 
   it('windows items circularly when count > maxVisible', () => {
-    const slots = computeOrbitSlots(50, 0, 10, 260, 190);
+    const slots = computeOrbitSlots(50, 0, 10, 260, 190, 79);
     expect(slots).toHaveLength(10);
     const indices = slots.map((s) => s.itemIndex);
     // Wraps around the end (46..49) and continues at start (0..5)
@@ -44,7 +44,7 @@ describe('orbitLayout', () => {
   });
 
   it('fades upper-hemisphere slots and layers them behind the top veil', () => {
-    const slots = computeOrbitSlots(8, 0, 10, 240, 180);
+    const slots = computeOrbitSlots(8, 0, 10, 240, 180, 79);
     const upper = slots.filter((s) => s.y < -10);
     const lowerNonFocused = slots.filter((s) => s.y >= 0 && !s.isFocused);
 
@@ -63,14 +63,23 @@ describe('orbitLayout', () => {
     }
   });
 
-  it('dissolves the topmost edge slot in virtualized rings nearly to invisible', () => {
-    const slots = computeOrbitSlots(30, 0, 10, 260, 190);
-    const maxAbsOffset = Math.max(...slots.map((s) => Math.abs(s.offset)));
-    const edgeSlots = slots.filter((s) => Math.abs(s.offset) === maxAbsOffset);
+  it('fully hides every bubble above the parent directory bubble', () => {
+    for (const total of [4, 5, 8, 10, 30]) {
+      const slots = computeOrbitSlots(total, 0, 10, 260, 190, 79);
+      const above = slots.filter((s) => s.y <= -79);
+      expect(above.length).toBeGreaterThan(0);
+      for (const slot of above) expect(slot.opacity).toBe(0);
+      for (const slot of slots.filter((s) => s.y > -79)) expect(slot.opacity).toBeGreaterThan(0);
+    }
+  });
 
-    expect(edgeSlots.length).toBeGreaterThan(0);
-    for (const slot of edgeSlots) {
-      expect(slot.opacity).toBeLessThan(0.1);
+  it('keeps every item in view when a folder has only two or three', () => {
+    for (const total of [2, 3]) {
+      for (let selected = 0; selected < total; selected++) {
+        const slots = computeOrbitSlots(total, selected, 10, 260, 190, 79);
+        expect(slots).toHaveLength(total);
+        for (const slot of slots) expect(slot.opacity).toBeGreaterThan(0.5);
+      }
     }
   });
 
