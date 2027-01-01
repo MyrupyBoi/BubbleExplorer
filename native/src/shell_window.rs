@@ -32,6 +32,7 @@ struct Found {
     items: Vec<String>,
     asked: bool,
     last: Option<Instant>,
+    trace: Vec<String>,
 }
 
 #[implement(IDispatch, IServiceProvider, IShellBrowser, IShellView, IFolderView)]
@@ -44,6 +45,7 @@ struct FolderWindow {
 impl FolderWindow_Impl {
     fn note_selection(&self, child: *const ITEMIDLIST, flags: u32) {
         let mut found = self.found.borrow_mut();
+        found.trace.push(format!("select flags={flags:#x} null={}", child.is_null()));
         found.last = Some(Instant::now());
         if child.is_null() || flags & SVSI_SELECT.0 as u32 == 0 {
             return;
@@ -66,11 +68,13 @@ fn unsupported<T>() -> Done<T> {
 
 #[allow(non_snake_case)]
 impl IServiceProvider_Impl for FolderWindow_Impl {
-    fn QueryService(&self, _service: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> Done {
+    fn QueryService(&self, service: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> Done {
         self.found.borrow_mut().asked = true;
         unsafe {
             let me: IUnknown = self.to_interface();
-            me.query(iid, object).ok()
+            let result = me.query(iid, object);
+            self.found.borrow_mut().trace.push(format!("service {:?} iid {:?} -> {:#x}", *service, *iid, result.0));
+            result.ok()
         }
     }
 }
@@ -84,6 +88,7 @@ impl IOleWindow_Impl for FolderWindow_Impl {
 #[allow(non_snake_case)]
 impl IShellBrowser_Impl for FolderWindow_Impl {
     fn QueryActiveShellView(&self) -> Done<IShellView> {
+        self.found.borrow_mut().trace.push("active view".into());
         self.found.borrow_mut().asked = true;
         Ok(self.to_interface())
     }
@@ -132,6 +137,7 @@ impl IFolderView_Impl for FolderWindow_Impl {
         Ok(())
     }
     fn GetFolder(&self, iid: *const GUID, object: *mut *mut c_void) -> Done {
+        self.found.borrow_mut().trace.push("get folder".into());
         unsafe {
             let item: IShellItem = SHCreateItemFromIDList(self.folder.as_ptr() as *const ITEMIDLIST)?;
             item.query(iid, object).ok()
@@ -155,8 +161,11 @@ impl IFolderView_Impl for FolderWindow_Impl {
 impl IDispatch_Impl for FolderWindow_Impl {
     fn GetTypeInfoCount(&self) -> Done<u32> { Ok(0) }
     fn GetTypeInfo(&self, _: u32, _: u32) -> Done<ITypeInfo> { unsupported() }
-    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Done { unsupported() }
-    fn Invoke(&self, _: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Done { unsupported() }
+    fn GetIDsOfNames(&self,  _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Done { unsupported() }
+    fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Done {
+        self.found.borrow_mut().trace.push(format!("invoke {id}"));
+        unsupported()
+    }
 }
 
 /// An item ID list in the form `IShellWindows` expects: a byte array inside a VARIANT.
@@ -190,6 +199,7 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
     };
     let limit = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(3000));
     let found = Rc::new(RefCell::new(Found::default()));
+    let class = windows::Win32::UI::Shell::ShellWindowTypeConstants(args["class"].as_i64().unwrap_or(0) as i32);
     let window = HiddenWindow::new(true)?;
     let app = if owner(args).is_invalid() { window.0 } else { owner(args) };
     let location = PidlVariant::new(&folder);
@@ -199,9 +209,15 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
         let nowhere = VARIANT::default();
         let thread = GetCurrentThreadId() as i32;
-        let pending = windows.RegisterPending(thread, &location.0, &nowhere, SWC_EXPLORER);
-        let cookie = windows.Register(&object, window.0 .0 as isize as i32, SWC_EXPLORER)?;
-        let _ = windows.OnNavigate(cookie, &location.0);
+        let pending = if args["pending"].as_bool().unwrap_or(true) {
+            windows.RegisterPending(thread, &location.0, &nowhere, class)
+        } else {
+            Err(E_NOTIMPL.into())
+        };
+        let handle = if args["ownWindow"].as_bool().unwrap_or(true) { window.0 } else { app };
+        let cookie = windows.Register(&object, handle.0 as isize as i32, class)?;
+        let navigated = windows.OnNavigate(cookie, &location.0);
+        found.borrow_mut().trace.push(format!("registered {pending:?} {cookie} navigate {navigated:?}"));
         pump_until(limit, || {
             let found = found.borrow();
             // The items arrive one call at a time, so wait for a short silence after the last one.
@@ -215,5 +231,31 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
         }
     }
     let found = found.borrow();
-    Ok(json!({ "asked": found.asked, "items": found.items }))
+    Ok(json!({ "asked": found.asked, "items": found.items, "trace": found.trace }))
+}
+
+pub fn probe(args: &Value) -> Outcome {
+    let pidl = Pidl::parse(text(args, "path")?)?;
+    let bytes = unsafe {
+        let size = ILGetSize(Some(pidl.as_const())) as usize;
+        std::slice::from_raw_parts(pidl.as_const() as *const u8, size).to_vec()
+    };
+    let location = PidlVariant::new(&bytes);
+    let nowhere = VARIANT::default();
+    let mut rows = Vec::new();
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        rows.push(format!("count {:?}", windows.Count()));
+        for class in [0, 1, 2, 4, 8] {
+            for options in [1, 2, 3] {
+                let mut hwnd = 0;
+                let result = windows.FindWindowSW(
+                    &location.0, &nowhere, windows::Win32::UI::Shell::ShellWindowTypeConstants(class), &mut hwnd,
+                    windows::Win32::UI::Shell::ShellWindowFindWindowOptions(options),
+                );
+                rows.push(format!("class {class} options {options}: hwnd {hwnd} {:?}", result.map(|_| "object")));
+            }
+        }
+    }
+    Ok(json!(rows))
 }
