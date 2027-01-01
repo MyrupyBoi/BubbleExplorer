@@ -14,9 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
+        config: [baseline, custom default verb, open override, open override + default, custom default + open override, win-e]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
-      - shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/verb-lab.ps1
+      - shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\verb-lab.ps1 -Config "${{ matrix.config }}"
