@@ -10,6 +10,9 @@ export interface DriveMeta {
   format?: string;
   totalBytes?: number;
   freeBytes?: number;
+  /** Removable, external or a disc, so it can be ejected. */
+  isEjectable?: boolean;
+  isNetwork?: boolean;
 }
 
 export interface FsItem {
@@ -44,6 +47,8 @@ export interface DirectoryListing {
 export interface LaunchTarget {
   path: string;
   focusPath?: string;
+  /** Focus the item in the tab that is already open for this folder, instead of adding one. */
+  reveal?: boolean;
 }
 
 export type ViewMode = 'orbit' | 'details' | 'grid';
@@ -222,6 +227,8 @@ export interface UndoResult extends ActionResult {
 }
 
 export interface TrashResult extends ActionResult {
+  /** Items left alone because their drive has no Recycle Bin. Ask before erasing them. */
+  notRecyclable?: string[];
   undoRecord?: UndoRecord;
 }
 

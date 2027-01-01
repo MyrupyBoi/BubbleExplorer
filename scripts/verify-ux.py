@@ -566,6 +566,12 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.locator(".settings-modal [role='tab']", has_text="Navigation & Feel").click()
         page.wait_for_timeout(150)
         check_no_native_titles(page, "Settings Feel tab")
+        page.locator(".settings-modal [role='tab']", has_text="Windows").click()
+        toggle = page.get_by_role("checkbox", name="Default file manager")
+        toggle.wait_for(state="visible", timeout=3000)
+        assert toggle.is_disabled() and not toggle.is_checked(), "The default file manager setting must be off here"
+        check_no_native_titles(page, "Settings Windows tab")
+        maybe_shot(page, shots_dir, "07b_settings_windows_1280x820.png")
         page.keyboard.press("Escape")
         page.wait_for_timeout(150)
 
@@ -573,6 +579,7 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         page.set_viewport_size({"width": 960, "height": 660})
         navigate_via_address_bar(page, str(sandbox_root))
         page.keyboard.press("Control+1")
+        page.locator(".orbit-bubble", has_text="script.ts").first.wait_for(state="attached", timeout=5000)
         page.wait_for_timeout(400)
         check_breadcrumb_no_overlap(page, "960x660 orbit")
         check_action_hud_single_line(page, "960x660 orbit")

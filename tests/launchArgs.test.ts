@@ -99,4 +99,15 @@ describe('LaunchQueue', () => {
     expect(sent).toHaveLength(1);
     expect(queue.claim()).toEqual([{ path: '/5' }]);
   });
+
+  it('merges a selection that arrives before the page is ready into the waiting folder', () => {
+    const sent: unknown[] = [];
+    const queue = new LaunchQueue((targets) => sent.push(targets));
+    queue.push([{ path: '/a' }, { path: '/b' }]);
+    queue.push([{ path: '/a', focusPath: '/a/x', reveal: true }]);
+    expect(queue.claim()).toEqual([{ path: '/a', focusPath: '/a/x' }, { path: '/b' }]);
+    const late = [{ path: '/b', focusPath: '/b/y', reveal: true }];
+    queue.push(late);
+    expect(sent).toEqual([late]);
+  });
 });

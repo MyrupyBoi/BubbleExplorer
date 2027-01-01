@@ -16,6 +16,7 @@ import {
   type ListDirectoryOptions,
   type OpenFileResult,
 } from '../shared/types';
+import { callHelper, hasHelper } from './nativeHelper';
 import {
   getKnownPath,
   openInFileExplorer,
@@ -91,6 +92,56 @@ async function readStatFsTotals(
   } catch {
     return {};
   }
+}
+
+interface HelperDrive {
+  root: string;
+  type: 'fixed' | 'removable' | 'network' | 'optical' | 'ram' | 'unknown';
+  ready: boolean;
+  label?: string;
+  fileSystem?: string;
+  total?: number;
+  free?: number;
+  external?: boolean;
+  remotePath?: string | null;
+}
+
+const DRIVE_TYPE_LABELS: Record<HelperDrive['type'], string> = {
+  fixed: 'Fixed',
+  removable: 'Removable',
+  network: 'Network',
+  optical: 'CD/DVD',
+  ram: 'RAM disk',
+  unknown: 'Drive',
+};
+
+async function queryDrivesViaHelper(): Promise<FsItem[]> {
+  const drives = await callHelper<HelperDrive[]>('drives', {}, { timeoutMs: 4000 });
+  return (
+    drives
+      // Empty card readers and disc drives are left out, like in File Explorer. A network drive that
+      // is offline stays, so that opening it can reconnect it.
+      .filter((drive) => drive.ready || drive.type === 'network')
+      .map((drive) => {
+        const letter = drive.root.slice(0, 2);
+        const label = drive.label?.trim() || drive.remotePath || '';
+        return {
+          name: formatDriveDisplayName(letter, label),
+          path: drive.root,
+          kind: 'drive' as const,
+          driveMeta: {
+            letter,
+            label,
+            driveType: drive.ready ? DRIVE_TYPE_LABELS[drive.type] : 'Disconnected',
+            format: drive.fileSystem || undefined,
+            totalBytes: drive.ready ? drive.total : undefined,
+            freeBytes: drive.ready ? drive.free : undefined,
+            isEjectable: drive.external || drive.type === 'optical',
+            isNetwork: drive.type === 'network',
+          },
+        };
+      })
+  );
 }
 
 function queryDrivesViaPowerShell(): Promise<FsItem[]> {
@@ -215,6 +266,7 @@ async function listPosixRoots(): Promise<FsItem[]> {
 export async function listDrives(): Promise<FsItem[]> {
   if (process.platform === 'win32') {
     try {
+      if (hasHelper()) return await queryDrivesViaHelper();
       const items = await queryDrivesViaPowerShell();
       if (items.length > 0) {
         return items;

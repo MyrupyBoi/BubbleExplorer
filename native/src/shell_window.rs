@@ -1,0 +1,219 @@
+//! Answers "Show in folder" from other programs.
+//!
+//! `SHOpenFolderAndSelectItems` opens the folder with the default file manager, then waits up to 20
+//! seconds for a File Explorer window to appear for it, so that it can select the item there. This
+//! registers such a window for a moment: the caller returns at once, and we learn what to select.
+use crate::protocol::Context;
+use crate::util::{item_path, owner, pump_until, text, HiddenWindow, Outcome, Pidl};
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BOOL, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, IStream,
+    ITypeInfo, CLSCTX_ALL, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO,
+};
+use windows::Win32::System::Ole::{IOleWindow_Impl, OLEMENUGROUPWIDTHS, SafeArrayAccessData, SafeArrayCreateVector, SafeArrayUnaccessData};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_UI1};
+use windows::Win32::UI::Controls::TBBUTTON;
+use windows::Win32::UI::Shell::{
+    Common::ITEMIDLIST, IFolderView, IFolderView_Impl, ILCombine, ILFree, ILGetSize, IShellBrowser,
+    IShellBrowser_Impl, IShellItem, IShellView, IShellView_Impl, IShellWindows, SHCreateItemFromIDList,
+    ShellWindows, FOLDERSETTINGS, _SVGIO, SWC_EXPLORER, SVSI_SELECT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{HMENU, MSG};
+
+#[derive(Default)]
+struct Found {
+    items: Vec<String>,
+    asked: bool,
+    last: Option<Instant>,
+}
+
+#[implement(IDispatch, IServiceProvider, IShellBrowser, IShellView, IFolderView)]
+struct FolderWindow {
+    folder: Vec<u8>,
+    hwnd: HWND,
+    found: Rc<RefCell<Found>>,
+}
+
+impl FolderWindow_Impl {
+    fn note_selection(&self, child: *const ITEMIDLIST, flags: u32) {
+        let mut found = self.found.borrow_mut();
+        found.last = Some(Instant::now());
+        if child.is_null() || flags & SVSI_SELECT.0 as u32 == 0 {
+            return;
+        }
+        unsafe {
+            let full = ILCombine(Some(self.folder.as_ptr() as *const ITEMIDLIST), Some(child));
+            if let Ok(item) = SHCreateItemFromIDList(full) {
+                found.items.extend(item_path(&item));
+            }
+            ILFree(Some(full));
+        }
+    }
+}
+
+type Done<T = ()> = windows::core::Result<T>;
+
+fn unsupported<T>() -> Done<T> {
+    Err(E_NOTIMPL.into())
+}
+
+#[allow(non_snake_case)]
+impl IServiceProvider_Impl for FolderWindow_Impl {
+    fn QueryService(&self, _service: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> Done {
+        self.found.borrow_mut().asked = true;
+        unsafe {
+            let me: IUnknown = self.to_interface();
+            me.query(iid, object).ok()
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+impl IOleWindow_Impl for FolderWindow_Impl {
+    fn GetWindow(&self) -> Done<HWND> { Ok(self.hwnd) }
+    fn ContextSensitiveHelp(&self, _: BOOL) -> Done { unsupported() }
+}
+
+#[allow(non_snake_case)]
+impl IShellBrowser_Impl for FolderWindow_Impl {
+    fn QueryActiveShellView(&self) -> Done<IShellView> {
+        self.found.borrow_mut().asked = true;
+        Ok(self.to_interface())
+    }
+    fn InsertMenusSB(&self, _: HMENU, _: *mut OLEMENUGROUPWIDTHS) -> Done { unsupported() }
+    fn SetMenuSB(&self, _: HMENU, _: isize, _: HWND) -> Done { unsupported() }
+    fn RemoveMenusSB(&self, _: HMENU) -> Done { unsupported() }
+    fn SetStatusTextSB(&self, _: &PCWSTR) -> Done { unsupported() }
+    fn EnableModelessSB(&self, _: BOOL) -> Done { unsupported() }
+    fn TranslateAcceleratorSB(&self, _: *const MSG, _: u16) -> Done { unsupported() }
+    fn BrowseObject(&self, _: *const ITEMIDLIST, _: u32) -> Done { Ok(()) }
+    fn GetViewStateStream(&self, _: u32) -> Done<IStream> { unsupported() }
+    fn GetControlWindow(&self, _: u32) -> Done<HWND> { unsupported() }
+    fn SendControlMsg(&self, _: u32, _: u32, _: WPARAM, _: LPARAM, _: *mut LRESULT) -> Done { unsupported() }
+    fn OnViewWindowActive(&self, _: Ref<'_, IShellView>) -> Done { Ok(()) }
+    fn SetToolbarItems(&self, _: *const TBBUTTON, _: u32, _: u32) -> Done { unsupported() }
+}
+
+#[allow(non_snake_case)]
+impl IShellView_Impl for FolderWindow_Impl {
+    fn SelectItem(&self, child: *const ITEMIDLIST, flags: u32) -> Done {
+        self.note_selection(child, flags);
+        Ok(())
+    }
+    fn TranslateAccelerator(&self, _: *const MSG) -> HRESULT { E_NOTIMPL }
+    fn EnableModeless(&self, _: BOOL) -> Done { unsupported() }
+    fn UIActivate(&self, _: u32) -> Done { Ok(()) }
+    fn Refresh(&self) -> Done { Ok(()) }
+    fn CreateViewWindow(&self, _: Ref<'_, IShellView>, _: *const FOLDERSETTINGS, _: Ref<'_, IShellBrowser>, _: *const RECT) -> Done<HWND> { unsupported() }
+    fn DestroyViewWindow(&self) -> Done { unsupported() }
+    fn GetCurrentInfo(&self) -> Done<FOLDERSETTINGS> { unsupported() }
+    fn AddPropertySheetPages(&self, _: u32, _: windows::Win32::UI::Controls::LPFNSVADDPROPSHEETPAGE, _: LPARAM) -> Done { unsupported() }
+    fn SaveViewState(&self) -> Done { unsupported() }
+    fn GetItemObject(&self, _: &_SVGIO, _: *const GUID, _: *mut *mut c_void) -> Done { Err(E_NOINTERFACE.into()) }
+}
+
+#[allow(non_snake_case)]
+impl IFolderView_Impl for FolderWindow_Impl {
+    fn SelectAndPositionItems(
+        &self, count: u32, children: *const *const ITEMIDLIST, _: *const POINT, flags: u32,
+    ) -> Done {
+        if !children.is_null() {
+            for index in 0..count as usize {
+                self.note_selection(unsafe { *children.add(index) }, flags);
+            }
+        }
+        Ok(())
+    }
+    fn GetFolder(&self, iid: *const GUID, object: *mut *mut c_void) -> Done {
+        unsafe {
+            let item: IShellItem = SHCreateItemFromIDList(self.folder.as_ptr() as *const ITEMIDLIST)?;
+            item.query(iid, object).ok()
+        }
+    }
+    fn GetCurrentViewMode(&self) -> Done<u32> { Ok(1) }
+    fn SetCurrentViewMode(&self, _: u32) -> Done { Ok(()) }
+    fn Item(&self, _: i32) -> Done<*mut ITEMIDLIST> { unsupported() }
+    fn ItemCount(&self, _: &_SVGIO) -> Done<i32> { Ok(0) }
+    fn Items(&self, _: &_SVGIO, _: *const GUID, _: *mut *mut c_void) -> Done { unsupported() }
+    fn GetSelectionMarkedItem(&self) -> Done<i32> { unsupported() }
+    fn GetFocusedItem(&self) -> Done<i32> { unsupported() }
+    fn GetItemPosition(&self, _: *const ITEMIDLIST) -> Done<POINT> { unsupported() }
+    fn GetSpacing(&self, _: *mut POINT) -> Done { unsupported() }
+    fn GetDefaultSpacing(&self) -> Done<POINT> { unsupported() }
+    fn GetAutoArrange(&self) -> Done { unsupported() }
+    fn SelectItem(&self, _: i32, _: u32) -> Done { Ok(()) }
+}
+
+#[allow(non_snake_case)]
+impl IDispatch_Impl for FolderWindow_Impl {
+    fn GetTypeInfoCount(&self) -> Done<u32> { Ok(0) }
+    fn GetTypeInfo(&self, _: u32, _: u32) -> Done<ITypeInfo> { unsupported() }
+    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Done { unsupported() }
+    fn Invoke(&self, _: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Done { unsupported() }
+}
+
+/// An item ID list in the form `IShellWindows` expects: a byte array inside a VARIANT.
+struct PidlVariant(VARIANT);
+
+impl PidlVariant {
+    fn new(bytes: &[u8]) -> Self {
+        unsafe {
+            let array = SafeArrayCreateVector(VT_UI1, 0, bytes.len() as u32);
+            let mut data = std::ptr::null_mut();
+            let mut variant = VARIANT::default();
+            if !array.is_null() && SafeArrayAccessData(array, &mut data).is_ok() {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data as *mut u8, bytes.len());
+                let _ = SafeArrayUnaccessData(array);
+                let inner = &mut *variant.Anonymous.Anonymous;
+                inner.vt = VARENUM(VT_ARRAY.0 | VT_UI1.0);
+                inner.Anonymous.parray = array;
+            }
+            Self(variant)
+        }
+    }
+}
+
+/// Stands in for a File Explorer window showing `path`. Answers `{"asked": bool, "items": [...]}`:
+/// whether a program looked for the window, and which items it wanted selected.
+pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
+    let pidl = Pidl::parse(text(args, "path")?)?;
+    let folder = unsafe {
+        let size = ILGetSize(Some(pidl.as_const())) as usize;
+        std::slice::from_raw_parts(pidl.as_const() as *const u8, size).to_vec()
+    };
+    let limit = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(3000));
+    let found = Rc::new(RefCell::new(Found::default()));
+    let window = HiddenWindow::new(true)?;
+    let app = if owner(args).is_invalid() { window.0 } else { owner(args) };
+    let location = PidlVariant::new(&folder);
+    let object: IDispatch = FolderWindow { folder, hwnd: app, found: found.clone() }.into();
+
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let nowhere = VARIANT::default();
+        let thread = GetCurrentThreadId() as i32;
+        let pending = windows.RegisterPending(thread, &location.0, &nowhere, SWC_EXPLORER);
+        let cookie = windows.Register(&object, window.0 .0 as isize as i32, SWC_EXPLORER)?;
+        let _ = windows.OnNavigate(cookie, &location.0);
+        pump_until(limit, || {
+            let found = found.borrow();
+            // The items arrive one call at a time, so wait for a short silence after the last one.
+            ctx.is_cancelled() || found.last.is_some_and(|last| last.elapsed().as_millis() > 250)
+        });
+        let _ = windows.Revoke(cookie);
+        if let Ok(pending) = pending {
+            if pending != cookie {
+                let _ = windows.Revoke(pending);
+            }
+        }
+    }
+    let found = found.borrow();
+    Ok(json!({ "asked": found.asked, "items": found.items }))
+}

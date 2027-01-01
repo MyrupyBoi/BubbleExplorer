@@ -19,7 +19,7 @@ if (process.platform !== 'win32' || !disposable) {
 }
 
 const setup = path.resolve(process.argv[2]);
-const installDir = path.join(process.env.LOCALAPPDATA, 'Programs', 'BubbleExplorer');
+const installDir = path.join(process.env.LOCALAPPDATA, 'Programs', 'bubble-explorer');
 const exe = path.join(installDir, 'BubbleExplorer.exe');
 const userData = path.join(process.env.APPDATA, 'BubbleExplorer');
 const CLASSES = 'HKCU\\Software\\Classes';
@@ -100,6 +100,34 @@ const verbs = {
   'explicit open verb': (dir) =>
     powershell(`(New-Object -ComObject Shell.Application).ShellExecute('${dir.replaceAll("'", "''")}', '', '', 'open', 1)`),
 };
+/** What browsers and editors do for "Show in folder". Prints how long the caller was blocked. */
+async function showInFolder(page, file) {
+  fs.writeFileSync(path.join(path.dirname(file), 'another.txt'), '');
+  fs.writeFileSync(file, '');
+  const before = (await titles(page)).length;
+  const script = `Add-Type -Namespace W -Name S -MemberDefinition '[DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SHParseDisplayName(string n, IntPtr c, out IntPtr p, uint i, out uint o); [DllImport("shell32.dll")] public static extern int SHOpenFolderAndSelectItems(IntPtr p, uint n, IntPtr a, uint f);'
+    $p = [IntPtr]::Zero; $o = 0
+    [void][W.S]::SHParseDisplayName('${file.replaceAll("'", "''")}', [IntPtr]::Zero, [ref]$p, 0, [ref]$o)
+    $t = Measure-Command { $script:r = [W.S]::SHOpenFolderAndSelectItems($p, 0, [IntPtr]::Zero, 0) }
+    "$([int]$t.TotalMilliseconds) $r"`;
+  const output = await new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { env });
+    let text = '';
+    child.stdout.on('data', (chunk) => (text += chunk));
+    child.stderr.on('data', (chunk) => (text += chunk));
+    child.once('error', reject);
+    child.once('close', () => resolve(text.trim()));
+  });
+  console.log(`      show in folder: caller waited, result = ${output}`);
+  await until(async () => (await titles(page)).length === before + 1, 'the folder of the shown file');
+  await until(
+    async () => (await page.locator('.orbit-bubble.is-focused').innerText()).includes('show me'),
+    'the shown file to be focused'
+  );
+  const [waited, result] = output.split(/\s+/).map(Number);
+  assert.equal(result, 0, 'the caller is told that it worked');
+  assert.ok(waited < 8000, `the caller waited ${waited} ms`);
+}
 const appProcesses = () =>
   Number(powershell("@(Get-CimInstance Win32_Process -Filter \"Name='BubbleExplorer.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' }).Count"));
 
@@ -132,6 +160,7 @@ async function scenario(label) {
         }, `${name} to open ${dir}`);
       }
     }
+    await showInFolder(page, path.join(folders[0], 'show me.txt'));
     const before = (await titles(page)).length;
     spawn('explorer.exe', [], { env });
     await until(async () => (await titles(page)).length === before + 1, 'the Win+E handler');

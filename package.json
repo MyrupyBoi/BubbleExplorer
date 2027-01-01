@@ -8,12 +8,13 @@
     "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 npm run build:electron && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
     "build": "npm run build:renderer && npm run build:electron",
     "build:renderer": "vite build",
+    "build:helper": "node scripts/build-helper.mjs",
     "build:electron": "tsc -p tsconfig.electron.json",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "vitest run",
     "test:electron": "npm run build && node scripts/verify-electron.mjs",
-    "dist": "npm run build && electron-builder --win --publish never"
+    "dist": "npm run build:helper && npm run build && electron-builder --win --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.15.21",

@@ -43,6 +43,7 @@ import {
   parseLaunchPaths,
   resolveLaunchTarget,
 } from './launchArgs';
+import { callIsolatedHelper, hasHelper } from './nativeHelper';
 import { getUserDataPath, writeClipboardText } from './platformShell';
 import { disposeStaleBackups } from './replacedBackups';
 import { searchDirectory } from './searchService';
@@ -170,6 +171,26 @@ function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
   return entry;
 }
 
+/**
+ * "Show in folder" in other programs opens the folder first, then looks for its window to select the
+ * item in it. This answers as that window. Without it, those programs wait for 20 seconds.
+ */
+function answerShowInFolder(entry: ExplorerWindow, targets: LaunchTarget[]): void {
+  if (!hasHelper()) return;
+  const handle = entry.win.getNativeWindowHandle();
+  const hwnd = handle.length >= 8 ? Number(handle.readBigInt64LE()) : handle.readInt32LE();
+  for (const target of targets) {
+    if (target.path === THIS_PC_PATH || target.focusPath) continue;
+    const request = { path: target.path, hwnd, timeoutMs: 3000 };
+    callIsolatedHelper<{ items: string[] }>('shellWindow', request)
+      .then(({ items }) => {
+        if (items.length === 0 || entry.win.isDestroyed()) return;
+        entry.launches.push([{ path: target.path, focusPath: items[0], reveal: true }]);
+      })
+      .catch(() => {});
+  }
+}
+
 /** Opens each path in a new tab of the window used last, or in a new window if there is none. */
 async function openLaunchPaths(paths: string[]): Promise<void> {
   // Win+E and the Start menu pass no path: show "This PC".
@@ -177,10 +198,11 @@ async function openLaunchPaths(paths: string[]): Promise<void> {
     paths.length > 0 ? await Promise.all(paths.map(resolveLaunchTarget)) : [{ path: THIS_PC_PATH }];
   const entry = lastFocusedId === null ? undefined : windows.get(lastFocusedId);
   if (!entry) {
-    createWindow(targets);
+    answerShowInFolder(createWindow(targets), targets);
     return;
   }
   entry.launches.push(targets);
+  answerShowInFolder(entry, targets);
   if (entry.win.isMinimized()) entry.win.restore();
   entry.win.show();
   entry.win.focus();
@@ -392,7 +414,8 @@ async function start(): Promise<void> {
   registerIpcHandlers();
 
   const paths = parseLaunchPaths(process.argv, process.cwd(), app.isPackaged);
-  createWindow(await Promise.all(paths.map(resolveLaunchTarget)));
+  const targets = await Promise.all(paths.map(resolveLaunchTarget));
+  answerShowInFolder(createWindow(targets), targets);
 
   app.on('activate', () => {
     if (windows.size === 0) createWindow();

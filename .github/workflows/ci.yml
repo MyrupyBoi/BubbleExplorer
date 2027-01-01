@@ -22,8 +22,18 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: helper-${{ hashFiles('native/Cargo.lock', 'native/src/**') }}
+          restore-keys: helper-
+      - run: npm run build:helper
       - run: npm run typecheck
       - run: npm test
+        env:
+          BUBBLE_HELPER_REQUIRED: '1'
       - run: npm run build
       - run: node scripts/verify-electron.mjs
       - run: npx electron-builder --win --publish never

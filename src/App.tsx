@@ -189,6 +189,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
   const [createDialog, setCreateDialog] = useState<{ mode: 'folder' | 'file' } | null>(null);
   const [renameTarget, setRenameTarget] = useState<FsItem | null>(null);
   const [deleteConfirmItems, setDeleteConfirmItems] = useState<FsItem[] | null>(null);
+  const [deleteIsUnrecyclable, setDeleteIsUnrecyclable] = useState(false);
   const [conflictState, setConflictState] = useState<ConflictState | null>(null);
   const [propertiesState, setPropertiesState] = useState<PropertiesState | null>(null);
 
@@ -551,7 +552,11 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
 
   /** Folders opened from Windows while this window is running: one new tab each. */
   const handleLaunchTargets = useCallback(
-    (targets: LaunchTarget[]) => {
+    (incoming: LaunchTarget[]) => {
+      for (const { path, focusPath, reveal } of incoming) {
+        if (reveal && path === directory.currentPath) void directory.refresh(focusPath);
+      }
+      const targets = incoming.filter((target) => !target.reveal);
       const last = targets[targets.length - 1];
       if (!last) return;
       // Win+E while already at "This PC" only needs to bring the window forward.
@@ -986,6 +991,13 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       }
       const res = await bubbleApi.trashItems(paths);
       pushUndo(`Delete ${pluralize(paths.length, 'item')}`, res.undoRecord);
+      if (res.notRecyclable) {
+        const blocked = new Set(res.notRecyclable);
+        setDeleteConfirmItems(targets.filter((target) => blocked.has(target.path)));
+        setDeleteIsUnrecyclable(true);
+        if (res.undoRecord) void directory.refresh(null);
+        if (res.ok) return;
+      }
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not move items to Recycle Bin.');
         if (res.undoRecord) void directory.refresh(null);
@@ -1488,7 +1500,10 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           danger: true,
           disabled: isDrive,
           disabledReason: isDrive ? 'Cannot delete a drive root' : undefined,
-          onSelect: () => setDeleteConfirmItems(targets),
+          onSelect: () => {
+            setDeleteIsUnrecyclable(false);
+            setDeleteConfirmItems(targets);
+          },
         },
         { type: 'separator', id: 'sep-props' },
         {
@@ -1947,6 +1962,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           if (targets.length === 0) {
             showToast('info', 'Select a file or folder to delete.');
           } else {
+            setDeleteIsUnrecyclable(false);
             setDeleteConfirmItems(targets);
           }
           break;
@@ -2378,6 +2394,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       {deleteConfirmItems && (
         <ConfirmDeleteModal
           items={deleteConfirmItems}
+          isUnrecyclable={deleteIsUnrecyclable}
           onConfirm={() => void handleConfirmPermanentDelete()}
           onClose={() => setDeleteConfirmItems(null)}
         />

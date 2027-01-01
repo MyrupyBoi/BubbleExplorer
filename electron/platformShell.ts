@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { callIsolatedHelper, hasHelper, type HelperCallOptions } from './nativeHelper';
 
 export type KnownPathName =
   | 'home'
@@ -52,6 +53,8 @@ let fallbackClipboardText = '';
  * path string rather than an API object, so top-level ES imports must be avoided.
  */
 function getElectronMain(): ElectronMainModule | null {
+  // Outside Electron, just requiring the package can download the whole Electron binary.
+  if (!process.versions.electron) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const loaded: unknown = require('electron');
@@ -283,14 +286,55 @@ async function moveAcrossDevices(src: string, dest: string): Promise<void> {
   await fsp.rm(src, { recursive: true, force: true });
 }
 
+export interface TrashOutcome {
+  path: string;
+  /** `notRecyclable`: there is no Recycle Bin for this item, so it was left alone. */
+  status: 'trashed' | 'notRecyclable' | 'failed' | 'cancelled';
+  /** Where the item is now. Missing when the OS does not say. */
+  trashedPath?: string | null;
+  error?: string;
+}
+
 /**
- * Moves a file or folder to the OS Recycle Bin / Trash.
- * In Node fallback environments, moves the item into `$XDG_DATA_HOME/Trash/files`,
- * `~/.local/share/Trash/files`, or `os.tmpdir()/bubble-explorer-trash` with a unique suffix.
- * Returns where the item now is, or `null` when the OS does not say.
+ * Moves items to the Recycle Bin, and never erases one that can't go there.
+ * Without the native helper this uses Electron, which can't say where the items ended up. In plain
+ * Node it moves them to `$XDG_DATA_HOME/Trash/files` or a temporary folder.
  */
+export async function trashPaths(
+  targetPaths: string[],
+  options: HelperCallOptions = {}
+): Promise<TrashOutcome[]> {
+  const resolved = targetPaths.map((target) => path.resolve(target));
+  if (hasHelper()) {
+    return callIsolatedHelper<TrashOutcome[]>('trash', { paths: resolved }, options);
+  }
+  const outcomes: TrashOutcome[] = [];
+  for (const target of resolved) {
+    if (options.signal?.aborted) {
+      outcomes.push({ path: target, status: 'cancelled' });
+      continue;
+    }
+    try {
+      outcomes.push({ path: target, status: 'trashed', trashedPath: await trashWithoutHelper(target) });
+    } catch (err) {
+      outcomes.push({
+        path: target,
+        status: 'failed',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return outcomes;
+}
+
+/** Moves one item to the Recycle Bin. Throws if it is still where it was. */
 export async function trashItem(targetPath: string): Promise<string | null> {
-  const resolved = path.resolve(targetPath);
+  const [outcome] = await trashPaths([targetPath]);
+  if (outcome.status === 'trashed') return outcome.trashedPath ?? null;
+  throw new Error(outcome.error ?? 'There is no Recycle Bin for this location.');
+}
+
+async function trashWithoutHelper(resolved: string): Promise<string | null> {
   const electron = getElectronMain();
   if (electron?.shell && typeof electron.shell.trashItem === 'function') {
     await electron.shell.trashItem(resolved);

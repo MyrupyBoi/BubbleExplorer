@@ -100,8 +100,15 @@ export class LaunchQueue {
 
   push(targets: LaunchTarget[]): void {
     if (targets.length === 0) return;
-    if (this.ready) this.send(targets);
-    else this.pending.push(...targets);
+    if (this.ready) {
+      this.send(targets);
+      return;
+    }
+    for (const target of targets) {
+      const opened = target.reveal && this.pending.find((other) => other.path === target.path);
+      if (opened) opened.focusPath = target.focusPath;
+      else this.pending.push(target);
+    }
   }
 
   /** Called by the page once it is listening. Returns everything that arrived before that. */

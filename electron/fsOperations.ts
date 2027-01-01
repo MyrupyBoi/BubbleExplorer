@@ -13,7 +13,7 @@ import {
   type UndoRecord,
   type UndoResult,
 } from '../shared/types';
-import { trashItem } from './platformShell';
+import { trashItem, trashPaths } from './platformShell';
 import { releaseBackup } from './replacedBackups';
 import {
   findConflicts,
@@ -433,22 +433,30 @@ export async function trashItems(targetPaths: string[]): Promise<TrashResult> {
 
   const errors: string[] = [];
   const items: TrashedItem[] = [];
-  for (const target of targets) {
-    if (isDriveRoot(target)) {
-      errors.push(`Cannot move drive root "${target}" to Trash.`);
-      continue;
+  const notRecyclable: string[] = [];
+  const roots = targets.filter(isDriveRoot);
+  for (const root of roots) errors.push(`Cannot move drive root "${root}" to Trash.`);
+  const allowed = targets.filter((target) => !roots.includes(target));
+  try {
+    for (const outcome of await trashPaths(allowed)) {
+      const { path: target, status } = outcome;
+      if (status === 'trashed') {
+        items.push({ originalPath: target, trashedPath: outcome.trashedPath ?? null });
+      } else if (status === 'notRecyclable') {
+        notRecyclable.push(target);
+      } else if (status === 'failed') {
+        errors.push(`${path.basename(target)}: ${outcome.error ?? 'could not be deleted.'}`);
+      }
     }
-    try {
-      items.push({ originalPath: target, trashedPath: await trashItem(target) });
-    } catch (err) {
-      errors.push(`${path.basename(target)}: ${getFriendlyOpError(err)}`);
-    }
+  } catch (err) {
+    errors.push(getFriendlyOpError(err));
   }
 
   return {
     ok: errors.length === 0,
     ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
     ...(items.length > 0 ? { undoRecord: { kind: 'trash', items } } : {}),
+    ...(notRecyclable.length > 0 ? { notRecyclable } : {}),
   };
 }
 
@@ -586,6 +594,14 @@ async function undoMove(record: Extract<UndoRecord, { kind: 'move' }>): Promise<
   });
 }
 
+/** Windows keeps the original name of `$Rxxxxxx` in a small `$Ixxxxxx` file next to it. */
+export async function forgetTrashedItem(trashedPath: string): Promise<void> {
+  const name = path.basename(trashedPath);
+  if (!name.startsWith('$R')) return;
+  const infoPath = path.join(path.dirname(trashedPath), `$I${name.slice(2)}`);
+  await fs.rm(infoPath, { force: true }).catch(() => {});
+}
+
 async function undoTrash(items: TrashedItem[]): Promise<UndoResult> {
   const errors: string[] = [];
   const left: TrashedItem[] = [];
@@ -607,6 +623,7 @@ async function undoTrash(items: TrashedItem[]): Promise<UndoResult> {
       } else {
         await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
         await moveToFreePath(item.trashedPath, item.originalPath);
+        await forgetTrashedItem(item.trashedPath);
       }
     } catch (err) {
       errors.push(`${name}: ${getFriendlyOpError(err)}`);

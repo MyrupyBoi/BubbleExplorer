@@ -25,7 +25,7 @@ win:
       arch: [x64]
   icon: build/icon.ico
 nsis:
-  # Per-user: no administrator rights, and always %LOCALAPPDATA%\Programs\BubbleExplorer, so the
+  # Per-user: no administrator rights, and always %LOCALAPPDATA%\Programs\bubble-explorer, so the
   # path registered for folders stays valid across upgrades.
   oneClick: true
   perMachine: false

@@ -495,6 +495,8 @@ export const RenameModal: React.FC<RenameModalProps> = ({ item, onSubmit, onClos
 
 export interface ConfirmDeleteModalProps {
   items: FsItem[];
+  /** The user asked for the Recycle Bin, but this drive has none. */
+  isUnrecyclable?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -503,6 +505,7 @@ const MAX_DELETE_PREVIEW = 8;
 
 export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
   items,
+  isUnrecyclable = false,
   onConfirm,
   onClose,
 }) => {
@@ -538,8 +541,9 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
           <div>
             <h2 id={titleId}>Delete Permanently?</h2>
             <p className="modal-subtitle">
-              Permanently delete {count} {count === 1 ? 'item' : 'items'}? This skips the Recycle Bin
-              and cannot be undone.
+              {isUnrecyclable
+                ? `${count === 1 ? 'This item' : `These ${count} items`} can't go to the Recycle Bin, because the drive doesn't have one or the item is too large. Deleting can't be undone.`
+                : `Permanently delete ${count} ${count === 1 ? 'item' : 'items'}? This skips the Recycle Bin and cannot be undone.`}
             </p>
           </div>
         </div>
