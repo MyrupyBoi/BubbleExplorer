@@ -128,11 +128,14 @@ textarea:focus-visible {
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 8px;
-  transition: background 140ms ease;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
 .titlebar-brand:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(168, 85, 247, 0.1);
+  border-color: rgba(168, 85, 247, 0.3);
 }
 
 .brand-orb {
@@ -154,9 +157,10 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
   padding: 0 6px;
 }
@@ -174,6 +178,7 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -185,6 +190,12 @@ textarea:focus-visible {
   transition: background 140ms ease, color 140ms ease;
 }
 
+.crumb-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .crumb-btn:hover:not(.is-current) {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
@@ -194,6 +205,10 @@ textarea:focus-visible {
   color: var(--text-primary);
   font-weight: 600;
   cursor: default;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .titlebar-actions {
@@ -397,11 +412,9 @@ textarea:focus-visible {
   pointer-events: none;
   background: linear-gradient(
     to bottom,
-    #000000 0%,
-    #000000 22%,
-    rgba(0, 0, 0, 0.76) 44%,
-    rgba(0, 0, 0, 0.38) 68%,
-    rgba(0, 0, 0, 0.1) 88%,
+    rgba(0, 0, 0, 0.56) 0%,
+    rgba(0, 0, 0, 0.4) 28%,
+    rgba(0, 0, 0, 0.2) 58%,
     rgba(0, 0, 0, 0) 100%
   );
 }
@@ -758,32 +771,104 @@ textarea:focus-visible {
   color: var(--text-muted);
 }
 
+/* Compact Orbit Stage (narrow viewports with side panes open) */
+.orbit-stage.is-compact-stage .center-bubble {
+  width: 126px;
+  height: 126px;
+  padding: 12px;
+  gap: 3px;
+}
+
+.orbit-stage.is-compact-stage .center-bubble-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.orbit-stage.is-compact-stage .center-bubble-title {
+  font-size: 12.5px;
+  max-width: 100px;
+}
+
+.orbit-stage.is-compact-stage .bubble-node-content {
+  width: 78px;
+  gap: 4px;
+}
+
+.orbit-stage.is-compact-stage .bubble-node-orb {
+  width: 42px;
+  height: 42px;
+}
+
+.orbit-stage.is-compact-stage .bubble-node-orb svg {
+  width: 16px;
+  height: 16px;
+}
+
+.orbit-stage.is-compact-stage .bubble-node-label {
+  font-size: 10px;
+  max-width: 78px;
+}
+
+.orbit-stage.is-compact-stage .orbit-bubble.is-focused .bubble-card-content {
+  min-width: 136px;
+  max-width: 174px;
+  padding: 7px 11px 7px 8px;
+  gap: 7px;
+}
+
+.orbit-stage.is-compact-stage .bubble-icon-wrap {
+  width: 30px;
+  height: 30px;
+}
+
+.orbit-stage.is-compact-stage .bubble-icon-wrap svg {
+  width: 16px;
+  height: 16px;
+}
+
+.orbit-stage.is-compact-stage .bubble-name-focused {
+  font-size: 11.5px;
+  max-width: 110px;
+}
+
+.orbit-stage.is-compact-stage .bubble-sub-focused {
+  font-size: 10px;
+}
+
 /* Action HUD */
 .action-hud {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 16px 14px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 8px 12px 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(0, 0, 0, 0.92);
   backdrop-filter: blur(14px);
+  overflow: hidden;
   z-index: 90;
 }
 
 .hud-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--glass-border);
   background: rgba(12, 12, 16, 0.85);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 140ms ease;
+}
+
+.hud-chip-ide {
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .hud-chip.is-interactive {
@@ -814,12 +899,13 @@ textarea:focus-visible {
 
 .hud-chip kbd {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  padding: 2px 6px;
+  font-size: 10px;
+  padding: 2px 5px;
   border-radius: 5px;
   background: rgba(0, 0, 0, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: var(--text-primary);
+  flex-shrink: 0;
 }
 
 .hud-divider {
@@ -829,9 +915,14 @@ textarea:focus-visible {
 
 .hud-label {
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hud-chip-ide .hud-label {
+  min-width: 0;
+  max-width: 215px;
 }
 
 .hud-label strong {
@@ -1175,7 +1266,7 @@ textarea:focus-visible {
 
 .custom-ide-row {
   display: grid;
-  grid-template-columns: 160px 1fr 110px auto;
+  grid-template-columns: 180px 1fr 120px auto;
   gap: 8px;
   align-items: center;
 }
@@ -1479,9 +1570,12 @@ textarea:focus-visible {
 /* Toast */
 .toast-banner {
   position: fixed;
-  top: 56px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 84px;
+  right: 18px;
+  top: auto;
+  left: auto;
+  transform: none;
+  max-width: min(420px, calc(100vw - 36px));
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1494,6 +1588,7 @@ textarea:focus-visible {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
   backdrop-filter: blur(14px);
   z-index: 600;
+  pointer-events: none;
   animation: toastIn 200ms var(--orbit-spring) both;
 }
 
@@ -1510,11 +1605,11 @@ textarea:focus-visible {
 @keyframes toastIn {
   from {
     opacity: 0;
-    transform: translate(-50%, -8px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 }
 
@@ -2376,15 +2471,15 @@ textarea:focus-visible {
 }
 
 .details-col-modified {
-  width: 148px;
+  width: 172px;
 }
 
 .details-col-type {
-  width: 130px;
+  width: 162px;
 }
 
 .details-col-size {
-  width: 132px;
+  width: 118px;
   text-align: right !important;
 }
 
@@ -2689,7 +2784,8 @@ textarea:focus-visible {
 .grid-card-thumb {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  padding: 6px;
+  object-fit: contain;
 }
 
 .grid-card-icon {
@@ -2732,8 +2828,8 @@ textarea:focus-visible {
 .context-menu {
   position: fixed;
   z-index: 800;
-  min-width: 224px;
-  max-width: 300px;
+  min-width: 264px;
+  max-width: 344px;
   padding: 6px;
   border-radius: 13px;
   border: 1px solid rgba(192, 132, 252, 0.28);
@@ -3119,7 +3215,23 @@ textarea:focus-visible {
 }
 
 .preview-archive-path {
-  max-width: 165px;
+  max-width: 175px;
+  overflow: hidden;
+}
+
+.preview-archive-path-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.preview-archive-path-inner svg {
+  flex-shrink: 0;
+  color: var(--accent-violet);
+}
+
+.preview-archive-path-inner span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3127,9 +3239,20 @@ textarea:focus-visible {
 
 .preview-folder-summary,
 .preview-drive-title {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.preview-folder-summary span,
+.preview-drive-title span {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
 }
 
 .preview-folder-actions {
@@ -3723,9 +3846,13 @@ textarea:focus-visible {
 
 .props-grid {
   display: grid;
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 110px minmax(0, 1fr);
   gap: 7px 12px;
   font-size: 12px;
+}
+
+.props-grid > * {
+  min-width: 0;
 }
 
 .props-label {
@@ -3777,6 +3904,8 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
+  width: 100%;
 }
 
 .props-checksum-loading {
@@ -3789,24 +3918,32 @@ textarea:focus-visible {
 
 .props-checksum-result {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
 }
 
 .props-checksum-value {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-radius: 7px;
   border: 1px solid rgba(168, 85, 247, 0.34);
   background: #050508;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
+  line-height: 1.45;
   color: #d8b4fe;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: text;
+}
+
+.props-checksum-copy {
+  align-self: flex-start;
 }
 
 /* Deep Search Overlay */
@@ -3917,7 +4054,11 @@ textarea:focus-visible {
 }
 
 .search-key-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .search-error {
@@ -4021,39 +4162,39 @@ textarea:focus-visible {
 
 /* Compact Action HUD tweak with StatusBar beneath */
 .action-hud {
-  padding: 7px 14px;
+  padding: 7px 12px;
 }
 
 /* Responsive behavior for 960x660 / 840x620 viewports */
 @media (max-width: 1040px) {
   .quick-access-rail {
-    width: 184px;
-    min-width: 184px;
-    max-width: 184px;
+    width: 168px;
+    min-width: 168px;
+    max-width: 168px;
   }
   .preview-pane {
-    width: 248px;
-    min-width: 248px;
+    width: 232px;
+    min-width: 232px;
   }
   .details-col-modified {
-    width: 120px;
+    width: 146px;
   }
   .details-col-type {
-    width: 102px;
+    width: 128px;
   }
   .details-col-size {
-    width: 108px;
+    width: 94px;
   }
   .titlebar-nav-row {
     gap: 5px;
     padding: 0 8px;
   }
   .filter-pill {
-    width: 118px;
+    width: 112px;
   }
   .filter-pill:focus-within,
   .filter-pill.has-value {
-    width: 146px;
+    width: 138px;
   }
   .toolbar-toggle span {
     display: none;
@@ -4061,13 +4202,33 @@ textarea:focus-visible {
   .toolbar-toggle {
     padding: 0 7px;
   }
+  .action-hud {
+    gap: 5px;
+    padding: 6px 8px;
+  }
+  .hud-chip {
+    height: 28px;
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .hud-chip kbd {
+    font-size: 9.5px;
+    padding: 1px 4px;
+  }
+  .hud-chip-scroll .hud-label {
+    display: none;
+  }
+  .hud-chip-ide .hud-label {
+    max-width: 145px;
+  }
 }
 
 @media (max-width: 880px) {
   .quick-access-rail {
-    width: 168px;
-    min-width: 168px;
-    max-width: 168px;
+    width: 156px;
+    min-width: 156px;
+    max-width: 156px;
   }
   .details-col-type {
     display: none;
@@ -4075,9 +4236,11 @@ textarea:focus-visible {
   .search-key-hints {
     display: none;
   }
-  .hud-chip {
-    height: 28px;
-    padding: 0 9px;
-    font-size: 11.5px;
+  .hud-chip .hud-label {
+    display: none;
+  }
+  .hud-chip-ide .hud-label {
+    display: inline;
+    max-width: 110px;
   }
 }

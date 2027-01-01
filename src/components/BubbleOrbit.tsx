@@ -160,15 +160,19 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  const isCompactStage = stageSize.width < 680 || stageSize.height < 480;
+
   const radiusX = useMemo(() => {
-    const maxRx = Math.min(340, stageSize.width * 0.34);
-    return Math.max(170, maxRx);
-  }, [stageSize.width]);
+    const ratio = isCompactStage ? 0.37 : 0.34;
+    const maxRx = Math.min(340, stageSize.width * ratio);
+    return Math.max(150, maxRx);
+  }, [isCompactStage, stageSize.width]);
 
   const radiusY = useMemo(() => {
-    const maxRy = Math.min(235, stageSize.height * 0.36);
+    const ratio = isCompactStage ? 0.37 : 0.36;
+    const maxRy = Math.min(235, stageSize.height * ratio);
     return Math.max(145, maxRy);
-  }, [stageSize.height]);
+  }, [isCompactStage, stageSize.height]);
 
   const slots = useMemo(
     () => computeOrbitSlots(items.length, selectedIndex, maxVisibleBubbles, radiusX, radiusY),
@@ -278,7 +282,7 @@ export const BubbleOrbit: React.FC<BubbleOrbitProps> = ({
   return (
     <main
       ref={stageRef}
-      className={`orbit-stage ${speedClass} ${canDropOnStage && dropTargetPath === currentPath ? 'is-drop-target' : ''}`}
+      className={`orbit-stage ${speedClass} ${isCompactStage ? 'is-compact-stage' : ''} ${canDropOnStage && dropTargetPath === currentPath ? 'is-drop-target' : ''}`}
       onContextMenu={(e) => {
         if (!onContextMenuBackground) return;
         e.preventDefault();

@@ -73,7 +73,15 @@ export const KeybindRecorder: React.FC<KeybindRecorderProps> = ({ onCapture, onC
   return (
     <span className="keybind-recorder-pill">
       <span className="recorder-dot" aria-hidden="true" />
-      Press key or scroll… <button type="button" onClick={onCancel}>Esc</button>
+      Press key or scroll…{' '}
+      <button
+        type="button"
+        onClick={onCancel}
+        data-tooltip="Cancel recording"
+        data-tooltip-shortcut="Esc"
+      >
+        Esc
+      </button>
     </span>
   );
 };

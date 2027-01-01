@@ -360,7 +360,19 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
               >
                 <td className="details-col-check" />
                 <td className="details-col-name" colSpan={4}>
-                  <button type="button" className="details-parent-btn" onClick={onGoBack}>
+                  <button
+                    type="button"
+                    className="details-parent-btn"
+                    onClick={onGoBack}
+                    data-tooltip="Parent folder"
+                    data-tooltip-shortcut="Backspace"
+                    data-tooltip-detail={
+                      parentPath !== THIS_PC_PATH
+                        ? 'Return to parent folder · Drop files to move here'
+                        : 'Return to This PC'
+                    }
+                    data-tooltip-placement="right"
+                  >
                     <ArrowLeft size={14} strokeWidth={2} />
                     <span>..</span>
                   </button>
@@ -442,6 +454,9 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                         e.stopPropagation();
                         onItemClick(item, index, e);
                       }}
+                      data-tooltip={isSelected ? 'Deselect item' : 'Select item'}
+                      data-tooltip-detail="Ctrl+Click to toggle · Shift+Click for range"
+                      data-tooltip-placement="right"
                     >
                       {isSelected && <Check size={12} strokeWidth={2.8} />}
                     </button>

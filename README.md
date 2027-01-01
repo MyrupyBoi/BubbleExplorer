@@ -1,36 +1,63 @@
 # BubbleExplorer
 
-An orbital, radial bubble file explorer for Windows built with **Electron + React + TypeScript + Vite**.
+A full-featured Windows File Explorer replacement built with **Electron + React + TypeScript + Vite**, combining a signature black-and-purple **orbital bubble ring** with traditional **Details** and **Grid** views, multi-tab browsing, file management, previews, deep search, ZIP archives, and instant IDE launching.
 
-Every time you open BubbleExplorer, you start at the root **"This PC"** bubble with your drives orbiting around it. Scroll with your mouse wheel to rotate the ring, press **Enter** to dive into folders (or open files), and press **Shift+Enter** to launch the folder directly in your preferred IDE.
+Every time you launch BubbleExplorer, you start at the root **"This PC"** hub with ready drives orbiting below the center bubble. Scroll with your mouse wheel or arrow keys to rotate the ring (focused item anchored at **6 o'clock** beneath a fade-to-black top veil), press **Enter** to dive into folders or open files, and press **Shift+Enter** to launch the folder directly in your preferred IDE.
 
 ## Features
 
-- **Orbital Bubble Ring**: Current folder sits in the center; drives, folders, and files orbit around it with the active item anchored at 12 o'clock.
-- **Always Starts at "This PC"**: Instant access to all ready drives with free/total storage bars.
-- **Scroll & Keyboard Navigation**: Smooth mouse-wheel accumulation (configurable sensitivity & invert option), arrow keys, breadcrumb trail, live quick filter (`/`), and parent-focus memory when backing out.
-- **Instant IDE Launch (`Shift+Enter`)**: Auto-detects installed Windows IDEs (VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity, Zed, WebStorm, IntelliJ IDEA, PyCharm, Visual Studio, Sublime Text, Windows Terminal) and supports adding custom executables with custom argument templates.
-- **Fully Customizable Keybinds**: Rebind navigation, scrolling, file opening, IDE launching, and view toggles to keyboard combos, mouse wheel, or mouse side buttons — with live recording and conflict detection.
-- **Folders-Only & Hidden Item Toggles**: Quickly strip away files to focus purely on project directories.
+- **Multi-Tab Browsing & History**: Open, duplicate, switch, and close tabs (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`), middle-click folders/breadcrumbs to open in new tabs, and step Back/Forward/Up (`Alt+←`, `Alt+→`, mouse side buttons, `Backspace`/`Esc`).
+- **Editable Address Bar**: Click empty bar space or press `Ctrl+L` / `Alt+D` / `F4` to type paths directly with `%ENV_VAR%` and `~` expansion.
+- **Quick Access Sidebar (`Ctrl+B`)**: System locations (`This PC`, `Home`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Music`, `Videos`, `Recycle Bin`), pinned folders (deduplicated from Recent), and capped recent folders (max 8) with drag-and-drop move/copy targets.
+- **Three View Modes & Universal Sorting**:
+  - **Orbit (`Ctrl+1`)**: Signature radial bubble ring with **6 o'clock bottom focus**, glowing purple beam, top fade-to-black veil, deterministic obsidian/purple bubble tints, and responsive compact scaling for narrow windows.
+  - **Details (`Ctrl+2`)**: Sortable multi-column table (`Name`, `Date Modified`, `Type`, `Size`) with natural alphanumeric sorting, checkboxes, inline flags, and drive capacity bars.
+  - **Grid (`Ctrl+3`)**: Responsive tiles with live lazy-loaded image thumbnails (`object-fit: contain`), selection checkboxes, and drive meters.
+- **File & Folder CRUD**: New Folder (`Ctrl+Shift+N`), New File (`Ctrl+N`) with starter templates (`.txt`, `.md`, `.json`, `.ts`, `.ps1`, `.bat`), Rename (`F2`) with automatic stem selection (excluding extension) and live Windows filename validation (`<>:"/\|?*`, reserved DOS names).
+- **Clipboard, Conflict Resolution & Undo**: Copy (`Ctrl+C`), Cut (`Ctrl+X` with dimmed `.is-cut` state and Status Bar clipboard pill), Paste (`Ctrl+V`), Duplicate (`Ctrl+D`), Copy Path (`Ctrl+Shift+C`), **Conflict Resolution modal** (`Replace Existing`, `Keep Both` with `" - Copy"` suffix, `Skip Conflicts`), and Undo stack (`Ctrl+Z`).
+- **Recycle Bin & Permanent Delete**: Safe delete to Recycle Bin / OS Trash (`Delete`) and confirmed permanent deletion (`Shift+Delete`) showing file counts and total size.
+- **Built-in ZIP Compress & Extract**: Create `.zip` archives (`Ctrl+Shift+Z`), preview archive entry listings, and extract directly with `node:zlib` (including Zip Slip path-traversal protection) — no external archive binary required.
+- **Preview / Inspector Pane (`Alt+P`)**: Inspect bounded UTF-8 text files (up to 64 KB with copy-content action), images (with dimensions & MIME badge), `.zip` contents, folder item counts, binary notices, and drive capacity bars.
+- **Recursive Deep Search (`Ctrl+Shift+F`)**: Search filenames and wildcards (`*.ts`, `report_??`) across subfolders with highlighted matches and one-click **Open location**.
+- **Properties & SHA-256 (`Alt+Enter`)**: Inspect recursive folder sizes and counts, timestamps, hidden/symlink flags, writable **Read-only** toggle, and on-demand streaming **SHA-256 checksum** with copy button.
+- **Terminal, Open With & Instant IDE Launch**: Open Terminal Here (`` Ctrl+` ``), native Open With dialog, Reveal in File Explorer (`Ctrl+E`), and auto-detected Windows IDEs (VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity, Zed, WebStorm, IntelliJ IDEA, PyCharm, Visual Studio, Sublime Text, Windows Terminal) plus custom executables with `{path}` argument templates.
+- **Multi-Selection & Context Menu**: `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, and `Space` selection plus a viewport-clamped black/purple right-click context menu with keyboard arrow navigation and disabled-reason hints.
+- **Unified Obsidian-Purple Hover Tooltips**: Delegated tooltips (`TooltipProvider`) across controls, inputs, tabs, views, and settings reflecting live customized keybinds — zero leaked native browser `title` boxes.
+- **Live Directory Watcher & Customizable Keybinds**: Automatic `fs.watch` refresh (plus `F5` / `Ctrl+R`), 43 conflict-free customizable keybind actions (keyboard, wheel, and mouse side buttons), and live recording with conflict detection.
 
 ## Default Controls
 
-| Action | Default Binding |
-| --- | --- |
-| Scroll next / previous bubble | `Scroll ↓` / `↓` and `Scroll ↑` / `↑` |
-| Open folder / drive | `Enter` |
-| Open file (default Windows app) | `Enter` |
-| Open target folder in selected IDE | `Shift + Enter` |
-| Open current center folder in IDE | `Ctrl + Shift + Enter` |
-| Go up / parent bubble | `Backspace` / `Esc` |
-| Return to "This PC" | `Home` |
-| Reveal in File Explorer | `Ctrl + E` |
-| Toggle folders only | `Ctrl + F` |
-| Toggle hidden items | `Ctrl + H` |
-| Quick filter | `/` |
-| Open Settings | `Ctrl + ,` |
+| Category | Action | Default Binding |
+| --- | --- | --- |
+| Navigation | Scroll next / previous item | `Scroll ↓` / `↓` and `Scroll ↑` / `↑` |
+| Navigation | Go up / parent bubble | `Backspace` / `Esc` |
+| Navigation | Return to "This PC" | `Home` |
+| Navigation | History back / forward | `Alt + ←` / `Mouse Back`, `Alt + →` / `Mouse Forward` |
+| Navigation | Focus address bar | `Ctrl + L` / `Alt + D` / `F4` |
+| Navigation | Refresh folder | `F5` / `Ctrl + R` |
+| Navigation | New / Close tab | `Ctrl + T` / `Ctrl + W` |
+| Navigation | Next / Previous tab | `Ctrl + Tab` / `Ctrl + Shift + Tab` |
+| Opening | Open folder / drive / file | `Enter` |
+| Opening | Open target folder in selected IDE | `Shift + Enter` |
+| Opening | Open current folder in IDE | `Ctrl + Shift + Enter` |
+| Opening | Reveal in File Explorer | `Ctrl + E` |
+| Opening | Open Terminal Here | `` Ctrl + ` `` |
+| File Operations | New folder / New file | `Ctrl + Shift + N` / `Ctrl + N` |
+| File Operations | Rename item | `F2` |
+| File Operations | Copy / Cut / Paste | `Ctrl + C` / `Ctrl + X` / `Ctrl + V` |
+| File Operations | Duplicate / Copy path | `Ctrl + D` / `Ctrl + Shift + C` |
+| File Operations | Move to Recycle Bin / Delete permanently | `Del` / `Shift + Del` |
+| File Operations | Undo last operation | `Ctrl + Z` |
+| File Operations | Select all / Toggle focused selection | `Ctrl + A` / `Space` |
+| File Operations | Compress to ZIP | `Ctrl + Shift + Z` |
+| File Operations | Properties & SHA-256 | `Alt + Enter` |
+| View & App | Toggle folders only / hidden items | `Ctrl + F` / `Ctrl + H` |
+| View & App | Quick filter / Deep search | `/` / `Ctrl + Shift + F` |
+| View & App | Toggle Preview Pane / Quick Access | `Alt + P` / `Ctrl + B` |
+| View & App | Orbit / Details / Grid view | `Ctrl + 1` / `Ctrl + 2` / `Ctrl + 3` |
+| View & App | Open Settings | `Ctrl + ,` |
 
-All bindings can be customized in **Settings → Keybinds**.
+All 43 bindings can be customized in **Settings → Keybinds**.
 
 ## Getting Started
 
@@ -38,17 +65,24 @@ All bindings can be customized in **Settings → Keybinds**.
 # Install dependencies (note: npm 12+ requires approving electron & esbuild scripts)
 npm install
 
-# Run in development mode (Vite HMR + Electron)
+# Run in development mode (Vite HMR + dev API bridge + Electron)
 npm run dev
 
 # Build and launch production app
 npm start
 
-# Typecheck and run unit tests
+# Typecheck and run unit tests (Vitest)
 npm run typecheck
 npm test
+
+# Build renderer (dist/) and Electron main/preload (dist-electron/)
+npm run build
+
+# Run self-cleaning Playwright user-journey E2E verification (requires Python Playwright + Chrome)
+python3 scripts/verify-ux.py
 ```
 
 ## Documentation for Agents & Contributors
 
-See [ORCHESTRATOR.md](./ORCHESTRATOR.md) for the full architecture map, IPC contract, settings schema, orbital geometry guide, and step-by-step extension playbooks.
+- [ORCHESTRATOR.md](./ORCHESTRATOR.md) — Architecture map, 34-method IPC contract, `AppSettings` schema, `TooltipProvider` pattern, Vite dev bridge, `platformShell.ts` cross-platform rule, and extension playbooks.
+- [ROADMAP.md](./ROADMAP.md) — 7-pillar File Explorer replacement roadmap, theme tokens, and verification status.

@@ -11,13 +11,16 @@ This document is the authoritative architectural guide for AI orchestrators, cod
 Do **not** break these core invariants unless the user explicitly asks to change them:
 
 1. **Always starts at `"This PC"`**: Every launch initializes `currentPath` to `THIS_PC_PATH` (`'__THIS_PC__'`), displaying all ready system drives orbiting the center `"This PC"` bubble. Do not persist the last-visited directory across restarts.
-2. **Orbital / Radial Bubble Ring**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored at 12 o'clock** (`angleRad = -Math.PI / 2`), enlarged, and connected to the center bubble with a glowing beam.
-3. **Scroll & Keyboard-First Navigation**:
-   - Mouse scroll wheel (`WheelDown` / `WheelUp`) and arrow keys rotate the ring smoothly.
-   - `Enter` dives into the focused drive/folder bubble (or opens the focused file with its default Windows app when files are shown).
-   - `Shift+Enter` opens the target folder in the user's selected IDE (`focused` folder/drive with fallback to current folder, or always `current` center folder — configurable in Settings).
-4. **Customizable Keybinds**: Every navigation, opening, and view action (including mouse wheel and mouse side buttons) must flow through `shared/keybinds.ts` and `src/hooks/useKeybinds.ts`. Never hardcode hotkeys inside components without checking `settings.keybinds`.
-5. **Zero-Friction IDE Selection**: Built-in Windows IDE presets plus auto-detection (`LOCALAPPDATA`, `ProgramFiles`, `where.exe`) and custom `.exe`/command entries with native file picker support.
+2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and dissolve softly into the `#000000` background.
+3. **Obsidian & Purple Theme Palette**: Preserve the strict black/purple glassmorphic theme (`#000000`, `#050507`, `rgba(9,9,13,0.84)`, `#a855f7`, `#c084fc`, `#581c87`, `#34d399`, `#fbbf24`, `#fb7185`) with zero unthemed white borders or scrollbars.
+4. **Scroll & Keyboard-First Navigation**:
+   - Mouse scroll wheel (`WheelDown` / `WheelUp`) and arrow keys rotate the ring smoothly in Orbit view (`captureWheel` is disabled in Details/Grid views so native scrolling works).
+   - `Enter` dives into the focused drive/folder or opens the focused file with its default OS app.
+   - `Shift+Enter` opens the target folder in the user's selected IDE (`focused` folder/drive with fallback to current containing folder, or always `current` center folder — configurable in Settings).
+5. **Customizable Keybinds**: All 43 navigation, opening, file operation, and view actions (including mouse wheel and mouse side buttons) must flow through `shared/keybinds.ts` and `src/hooks/useKeybinds.ts`. Never hardcode hotkeys inside components without checking `settings.keybinds`.
+6. **Strict IPC Isolation**: Renderer calls host capabilities exclusively through `src/utils/bubbleApi.ts` (wrapping `window.bubbleApi` in Electron or the Vite dev bridge in serve mode). Never expose `ipcRenderer` or Node modules to the renderer (`contextIsolation: true`, `nodeIntegration: false`).
+7. **Cross-Platform Runtime Safety (`electron/platformShell.ts`)**: Never write a top-level `import { app, shell, clipboard } from 'electron'` inside shared/service modules under `electron/`. In plain Node.js, Vitest, or Vite, `require('electron')` resolves to the binary path string instead of an API object; always go through `electron/platformShell.ts` (only `main.ts`, `preload.ts`, and `platformShell.ts`'s guarded dynamic `require('electron')` reference `'electron'`).
+8. **Unified Delegated Hover Tooltips (`TooltipProvider`)**: Attach `data-tooltip` (and optional `data-tooltip-shortcut`, `data-tooltip-detail`, `data-tooltip-placement`) or spread `tooltipProps(...)` from `src/components/Tooltip.tsx`. Do **not** use native HTML `title=` attributes, which stack unthemed browser popups on top of BubbleExplorer's obsidian-purple tooltips.
 
 ---
 
@@ -27,21 +30,23 @@ Do **not** break these core invariants unless the user explicitly asks to change
 | --- | --- |
 | Desktop shell | Electron 36 (`CommonJS` compiled to `dist-electron/`) |
 | Renderer UI | React 19 + TypeScript 5.8 + Vite 6 + Lucide React |
-| Testing | Vitest 3 (`tests/**/*.test.ts`, Node environment) |
-| Persistence | JSON file at `%APPDATA%\BubbleExplorer\settings.json` |
+| Unit testing | Vitest 3 (`tests/**/*.test.ts`, Node environment) |
+| E2E testing | Python Playwright (`scripts/verify-ux.py`, self-cleaning sandbox + Vite server) |
+| Persistence | JSON file at `path.join(getUserDataPath(), 'settings.json')` (`%APPDATA%\BubbleExplorer\settings.json` on Windows, `~/.config/BubbleExplorer/settings.json` on Linux) |
 
-### npm Scripts
-- `npm run dev` — Starts Vite dev server on `:5173`, compiles Electron, and launches Electron with `VITE_DEV_SERVER_URL`.
+### npm & Verification Scripts
+- `npm run dev` — Starts Vite dev server on `http://127.0.0.1:5173` (with serve-only dev API bridge), compiles Electron, and launches Electron with `VITE_DEV_SERVER_URL`.
 - `npm run build` — Runs `build:renderer` (`dist/`) and `build:electron` (`dist-electron/`).
-- `npm run build:renderer` — Vite production bundle (`base: './'`).
+- `npm run build:renderer` — Vite production bundle (`base: './'`, dev middleware excluded).
 - `npm run build:electron` — `tsc -p tsconfig.electron.json`.
 - `npm start` — Runs `npm run build && electron .`.
 - `npm run typecheck` — Typechecks both `tsconfig.json` and `tsconfig.electron.json`.
 - `npm test` — Runs `vitest run`.
+- `python3 scripts/verify-ux.py` — Spawns an isolated Vite dev server with temporary `XDG_CONFIG_HOME` / `XDG_DATA_HOME`, executes the live user-journey E2E matrix at `1280x820` and `960x660` via headless Chrome/Playwright, and deletes all temp files on exit. Pass `--url http://127.0.0.1:5173` to reuse a running server or `--screenshots <dir>` to capture PNGs.
 
-> **Windows PowerShell note**: The workspace shell is Windows PowerShell 5.1. Do not use `&&` directly in PowerShell commands; use `;` and check `$LASTEXITCODE`. (Inside `package.json` npm scripts run via `cmd.exe`, where `&&` works.)
+> **Windows PowerShell note**: Do not use `&&` directly in PowerShell 5.1; use `;` and check `$LASTEXITCODE`. (Inside `package.json`, npm scripts run via `cmd.exe`, where `&&` works.)
 
-> **npm 12 install scripts**: `electron` and `esbuild` require postinstall scripts. If cloning fresh on npm 12+, run `npm install-scripts approve electron esbuild` and execute their `install.js` scripts so the Electron binary is downloaded.
+> **npm 12 install scripts**: `electron` and `esbuild` require postinstall scripts. If cloning fresh on npm 12+, approve them (`allowScripts` is configured in `package.json`) and execute their `install.js` scripts so the Electron binary is downloaded.
 
 ---
 
@@ -49,93 +54,160 @@ Do **not** break these core invariants unless the user explicitly asks to change
 
 ```
 BubbleExplorer/
-├── package.json                  # No "type": "module" so Electron CJS stays clean
-├── tsconfig.json                 # Renderer + shared + tests (strict, bundler resolution)
-├── tsconfig.electron.json        # Electron + shared -> dist-electron/ (CommonJS)
-├── vite.config.ts                # Vite config (base: './', port 5173)
-├── vitest.config.ts              # Vitest unit test config
-├── index.html                    # CSP + #root mount
+├── package.json                      # No "type": "module" so Electron CJS stays clean
+├── tsconfig.json                     # Renderer + shared + tests (strict, bundler resolution)
+├── tsconfig.electron.json            # Electron + shared -> dist-electron/ (CommonJS)
+├── vite.config.ts                    # Vite config + serve-only POST /__bubble_dev_api/:method bridge
+├── vitest.config.ts                  # Vitest unit test config (tests/**/*.test.ts, Node env)
+├── index.html                        # CSP (img-src 'self' data: blob:) + inline SVG purple-orb favicon
+├── README.md                         # Feature overview, 43-action controls table, quick start
+├── ROADMAP.md                        # 7-pillar File Explorer replacement roadmap & status
+├── scripts/
+│   └── verify-ux.py                  # Self-cleaning Playwright E2E user-journey verifier
 ├── shared/
-│   ├── types.ts                  # THIS_PC_PATH, FsItem, AppSettings, KeybindAction, BubbleApi
-│   └── keybinds.ts               # DEFAULT_KEYBINDS, KEYBIND_ACTION_META, normalize/format/conflicts
+│   ├── types.ts                      # THIS_PC_PATH, FsItem, ViewMode, SortField, AppSettings, KeybindAction (43), BubbleApi (34)
+│   └── keybinds.ts                   # DEFAULT_KEYBINDS, KEYBIND_ACTION_META, normalize/format/conflicts
 ├── electron/
-│   ├── main.ts                   # BrowserWindow, titleBarOverlay, IPC handlers, first-run IDE detect
-│   ├── preload.ts                # contextBridge exposing window.bubbleApi (typed BubbleApi)
-│   ├── fsService.ts              # listDrives(), listDirectory(), openFileDefault(), revealInExplorer()
-│   ├── ideService.ts             # Built-in presets, detectInstalledIdes(), buildLaunchArgs(), launchIde()
-│   └── settingsStore.ts          # DEFAULT_SETTINGS, mergeWithDefaults(), atomic load/save
+│   ├── main.ts                       # BrowserWindow, titleBarOverlay (h:40), 33 ipcMain.handle + fs:changed event, watcher lifecycle
+│   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 34 methods)
+│   ├── platformShell.ts              # Guarded runtime wrapper for Electron app/shell/clipboard with Node/XDG fallbacks
+│   ├── fsService.ts                  # Drives, listDirectory, resolvePathInput, getKnownFolders, openRecycleBin, readFilePreview, getItemProperties, computeChecksum, setReadOnly, DirectoryWatcher
+│   ├── fsOperations.ts               # validateEntryName, generateCopyName, createFolder/File, renameItem, copyItems, moveItems, duplicateItems, trashItems, deleteItemsPermanent, undoOperation
+│   ├── archiveService.ts             # crc32, compressToZip, listZipEntries, extractZip (node:zlib + Zip Slip guards)
+│   ├── searchService.ts              # Recursive searchDirectory with wildcards (*, ?), hidden/foldersOnly filters, result cap
+│   ├── ideService.ts                 # Built-in presets, detectInstalledIdes, buildLaunchArgs, quoteShellArg, launchIde, openTerminal, openWithDialog
+│   └── settingsStore.ts              # createDefaultSettings, mergeWithDefaults, atomic loadSettings/saveSettings
 ├── src/
-│   ├── main.tsx                  # React root entry
-│   ├── App.tsx                   # Top-level state orchestrator wiring hooks, UI, IPC, and toasts
-│   ├── vite-env.d.ts             # Declares window.bubbleApi
+│   ├── main.tsx                      # React root entry
+│   ├── App.tsx                       # Top-level orchestrator: tabs, watcher, clipboard/conflicts/undo, DnD, context menus, modals, TooltipProvider
+│   ├── vite-env.d.ts                 # Declares window.bubbleApi
 │   ├── utils/
-│   │   └── orbitLayout.ts        # Pure radial geometry & circular windowing math
+│   │   ├── bubbleApi.ts              # Unified IPC client (window.bubbleApi in Electron, /__bubble_dev_api/:method in Vite serve)
+│   │   ├── orbitLayout.ts            # Pure radial geometry, 6 o'clock focus, virtualized ring, deterministic purple tints
+│   │   └── sortAndFilter.ts          # Natural sorting, glob filtering, formatting, drag-and-drop guards, icon categories
 │   ├── hooks/
-│   │   ├── useDirectory.ts       # Boots at THIS_PC_PATH, parent focus memory, filter, transitions
-│   │   └── useKeybinds.ts        # Global keyboard + wheel accumulator + mouse button dispatcher
+│   │   ├── useDirectory.ts           # Boots at THIS_PC_PATH, parent focus memory, multi-select, filter, live fs:changed refresh
+│   │   ├── useExplorerTabs.ts        # Multi-tab state, per-tab history stacks, view mode per tab
+│   │   └── useKeybinds.ts            # Global keyboard + wheel accumulator + mouse button dispatcher (43 ordered actions)
 │   ├── components/
-│   │   ├── TitleBar.tsx          # Custom draggable header, breadcrumbs, filter pill, toggles
-│   │   ├── BubbleOrbit.tsx       # Responsive orbital stage, SVG ring, center & orbiting bubbles
-│   │   ├── ActionHud.tsx         # Live keybind hint bar showing exact IDE target folder
-│   │   ├── KeybindRecorder.tsx   # Live capture pill for keys, wheel scroll, and mouse buttons
-│   │   ├── SettingsModal.tsx     # Tabbed settings (IDE & Behavior, Keybinds, Navigation & Feel)
-│   │   └── Toast.tsx             # Floating status banner
+│   │   ├── Tooltip.tsx               # Delegated TooltipProvider, Tooltip wrapper, tooltipProps() helper
+│   │   ├── TitleBar.tsx              # Two-row header: tabs, Back/Forward/Up/Refresh, editable address bar, breadcrumbs, filter, deep search, view switcher, sort popover, toggles
+│   │   ├── QuickAccessRail.tsx       # System Locations, Pinned Folders (deduped from Recent), Recent Folders (max 8) with DnD
+│   │   ├── BubbleOrbit.tsx           # Responsive orbital stage (is-compact-stage), 6 o'clock hero pill, top fade veil, SVG beam
+│   │   ├── DetailsView.tsx           # Sortable table (Name, Date Modified, Type, Size) with selection checkboxes & DnD
+│   │   ├── GridView.tsx              # Tile cards with lazy-loaded image thumbnails (object-fit: contain) & DnD
+│   │   ├── PreviewPane.tsx           # Debounced inspector: text, image, archive entries, folder counts, binary, drive meters
+│   │   ├── PropertiesModal.tsx       # Recursive folder size/counts, timestamps, Read-only toggle, wrapped SHA-256 + copy
+│   │   ├── SearchResultsOverlay.tsx  # Recursive deep search modal with match highlighting & Open location
+│   │   ├── FileDialogs.tsx           # CreateEntryModal (templates), RenameModal (stem select + validation), ConfirmDeleteModal, ConflictResolutionModal
+│   │   ├── ContextMenu.tsx           # Viewport-clamped menu with Arrow/Home/End/Enter/Esc keyboard navigation
+│   │   ├── ActionHud.tsx             # Single-line live keybind hint bar showing IDE target folder
+│   │   ├── StatusBar.tsx             # Item/selection counts, selection bytes, clipboard pill, Undo, Properties, view/sort badge
+│   │   ├── KeybindRecorder.tsx       # Live capture pill for keys, wheel scroll, and mouse buttons
+│   │   ├── SettingsModal.tsx         # Tabbed settings (IDE & Behavior, Keybinds, Navigation & Feel)
+│   │   └── Toast.tsx                 # Bottom-right floating status banner clear of address bar and modals
 │   └── styles/
-│       └── global.css            # Obsidian glassmorphic design system & spring animations
+│       └── global.css                # Obsidian-purple glassmorphic design system, dark scrollbars, responsive breakpoints (1040px/880px)
 └── tests/
-    ├── keybinds.test.ts          # Normalization, display formatting, conflict detection
-    ├── orbitLayout.test.ts       # Modulo wrapping, 12 o'clock focus, virtualized ring
-    ├── ideService.test.ts        # Arg template substitution & cmd.exe quoting
-    └── settingsStore.test.ts     # Schema merging, clamping, custom IDE sanitization
+    ├── archiveService.test.ts        # ZIP compress/list/extract & Zip Slip traversal defense
+    ├── fileDialogs.test.ts           # Client-side Windows filename validator edge cases
+    ├── fsOperations.test.ts          # CRUD, copy/move conflicts, keepBoth, trash, undo
+    ├── fsService.test.ts             # Listing, path expansion, properties, checksum, DirectoryWatcher
+    ├── ideService.test.ts            # Arg template substitution & cmd.exe quoting
+    ├── keybinds.test.ts              # Normalization, display formatting, zero conflicts across 43 actions
+    ├── orbitLayout.test.ts           # Modulo wrapping, 6 o'clock focus, top fade veil, tints
+    ├── searchService.test.ts         # Recursive search, wildcards, hidden/foldersOnly, truncation
+    ├── settingsStore.test.ts         # Schema merging, enum validation, pinned/recent sanitization
+    └── sortAndFilter.test.ts         # Natural sort, filtering, byte/date formatting, DnD guards
 ```
 
 ---
 
-## 4. IPC Contract (`electron/preload.ts` ↔ `electron/main.ts`)
+## 4. IPC Contract (34 `BubbleApi` Methods: `electron/preload.ts` ↔ `electron/main.ts` ↔ `vite.config.ts`)
 
-All renderer-to-main calls go exclusively through `window.bubbleApi` (defined in `shared/types.ts` as `BubbleApi`). Security invariants:
-- `contextIsolation: true`
-- `nodeIntegration: false`
-- Never expose raw `ipcRenderer` or Node modules to the renderer.
+All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). All 33 request/response handlers and 1 event channel match 1:1 across `shared/types.ts`, `electron/preload.ts`, `electron/main.ts`, `vite.config.ts` (`POST /__bubble_dev_api/:method`), and `src/utils/bubbleApi.ts`:
 
 | `window.bubbleApi` method | IPC channel | Description |
 | --- | --- | --- |
-| `listDirectory(path, options)` | `fs:list` | Returns `DirectoryListing` (`THIS_PC_PATH` yields ready drives) |
-| `openFile(filePath)` | `fs:openFile` | Opens file with Windows default app via `shell.openPath` |
-| `revealInExplorer(targetPath)` | `fs:reveal` | Opens drive root or highlights item via `shell.showItemInFolder` |
+| `listDirectory(targetPath, options)` | `fs:list` | Returns `DirectoryListing` (`THIS_PC_PATH` lists ready drives) |
+| `openFile(filePath)` | `fs:openFile` | Opens file with OS default app via `platformShell.openPath` |
+| `revealInExplorer(targetPath)` | `fs:reveal` | Opens drive root or reveals item via `platformShell.showItemInFolder` |
 | `openInIde(ideId, targetPath)` | `ide:open` | Resolves configured/detected IDE and spawns detached process |
-| `detectIdes()` | `ide:detect` | Scans Windows paths + `where.exe` for presets & custom IDEs |
-| `pickExecutable()` | `ide:pickExecutable` | Opens native Windows file picker for `.exe`/`.cmd`/`.bat` |
+| `detectIdes()` | `ide:detect` | Scans Windows paths / `PATH` for presets & custom IDEs |
+| `pickExecutable()` | `ide:pickExecutable` | Opens native file picker for IDE executable (`null` in Vite dev bridge) |
 | `getSettings()` | `settings:get` | Returns in-memory `AppSettings` |
 | `saveSettings(settings)` | `settings:save` | Sanitizes via `mergeWithDefaults` & atomically persists JSON |
 | `resetSettings()` | `settings:reset` | Overwrites settings file with `createDefaultSettings()` |
-| `minimizeWindow()` | `window:minimize` | Minimizes window (used when `minimizeOnIdeOpen` is enabled) |
+| `minimizeWindow()` | `window:minimize` | Minimizes active BrowserWindow (no-op in Vite dev bridge) |
+| `resolvePathInput(rawInput)` | `fs:resolvePath` | Expands `%ENV_VAR%` and `~`, validates target directory |
+| `getKnownFolders()` | `fs:knownFolders` | Returns `KnownFolderEntry[]` (`This PC`, user libraries, `Recycle Bin`) |
+| `createFolder(parentPath, name)` | `fs:createFolder` | Creates folder, returns `TransferResult` with `UndoRecord` |
+| `createFile(parentPath, name, initialContent?)` | `fs:createFile` | Creates file with optional template content |
+| `renameItem(targetPath, newName)` | `fs:rename` | Renames file/folder (supports case-only hop rename) |
+| `copyItems(sourcePaths, destDir, conflictPolicy?)` | `fs:copy` | Copies items applying `ask`/`replace`/`keepBoth`/`skip` policy |
+| `moveItems(sourcePaths, destDir, conflictPolicy?)` | `fs:move` | Moves items (with `EXDEV` cross-device fallback) and conflict policy |
+| `duplicateItems(sourcePaths)` | `fs:duplicate` | Duplicates items using `" - Copy"` collision-safe suffixes |
+| `trashItems(targetPaths)` | `fs:trash` | Sends items to Recycle Bin / XDG Trash |
+| `deleteItemsPermanent(targetPaths)` | `fs:deletePermanent` | Permanently removes files/folders |
+| `undoOperation(record)` | `fs:undo` | Reverts `create`, `rename`, `copy`, or `move` undo records |
+| `compressToZip(sourcePaths, destZipPath?)` | `fs:compressZip` | Compresses items into a `.zip` archive via `node:zlib` |
+| `extractZip(zipPath, destDir?)` | `fs:extractZip` | Extracts `.zip` archive with Zip Slip path-traversal guards |
+| `readFilePreview(targetPath)` | `fs:preview` | Returns bounded text/image/archive/folder/drive `FilePreviewData` |
+| `getItemProperties(targetPath)` | `fs:properties` | Returns `ItemProperties` with recursive folder size & counts |
+| `computeChecksum(filePath)` | `fs:checksum` | Streams file and returns hex SHA-256 digest |
+| `setReadOnly(targetPath, readOnly)` | `fs:setReadOnly` | Toggles read-only permission bit/attribute |
+| `searchDirectory(options)` | `fs:search` | Recursively searches filenames matching `SearchQueryOptions` |
+| `openTerminal(targetPath)` | `shell:openTerminal` | Launches OS terminal rooted at `targetPath` |
+| `openWithDialog(filePath)` | `shell:openWith` | Opens native "Open With" picker for `filePath` |
+| `openRecycleBin()` | `shell:openRecycleBin` | Opens OS Recycle Bin / Trash |
+| `writeClipboardText(text)` | `clipboard:writeText` | Writes text via `platformShell.writeClipboardText` |
+| `watchDirectory(targetPath)` | `fs:watch` | Replaces active `DirectoryWatcher` target (debounced 250ms) |
+| `onDirectoryChanged(callback)` | `fs:changed` (event) | Subscribes to watcher events; returns unsubscribe function (no-op in Vite dev bridge) |
 
 ---
 
-## 5. Settings & Keybinds Architecture
+## 5. Settings, Dev Bridge, Tooltips & Keybinds Architecture
 
-- **Persistence path**: `path.join(app.getPath('userData'), 'settings.json')` (typically `%APPDATA%\BubbleExplorer\settings.json`).
-- **Atomic writes**: `saveSettings()` writes to `settings.json.tmp` and renames into place.
-- **Schema safety**: `mergeWithDefaults()` safely recovers from missing keys, removed actions, invalid enums, or corrupted JSON. `maxVisibleBubbles` is clamped to `[6, 14]`.
-- **Canonical keybind format**:
-  - Keyboard combos use modifier order: `Ctrl+Alt+Shift+Meta+<Key>` (single letters uppercased, space as `Space`).
-  - Mouse/wheel tokens: `WheelDown`, `WheelUp`, `MouseBack`, `MouseForward`, `MiddleClick`.
-- **Conflict detection**: `findKeybindConflicts()` flags duplicate bindings across overlapping actions. Actions in disjoint conflict groups (`'folder'` vs `'file'`) are **not** flagged, allowing both `openFolder` and `openFile` to share `Enter`.
-- **Wheel smoothing**: `useKeybinds.ts` accumulates `deltaY` across ticks using thresholds (`snappy: 40`, `balanced: 85`, `smooth: 130`), applies `invertScroll`, enforces a `45ms` cooldown, and resets idle accumulators after `180ms`.
+### `AppSettings` Schema (`shared/types.ts` & `electron/settingsStore.ts`)
+- Core fields: `version`, `selectedIdeId`, `customIdes`, `keybinds`, `foldersOnly`, `showHidden`, `shiftEnterTarget`, `minimizeOnIdeOpen`, `invertScroll`, `scrollSensitivity`, `maxVisibleBubbles` (clamped `[6, 14]`), `animationSpeed`.
+- Explorer layout & navigation fields:
+  - `defaultViewMode`: `'orbit' | 'details' | 'grid'` (default `'orbit'`)
+  - `sortBy`: `'name' | 'modified' | 'size' | 'type'` (default `'name'`)
+  - `sortDirection`: `'asc' | 'desc'` (default `'asc'`)
+  - `showPreviewPane`: `boolean` (default `false`)
+  - `showQuickAccess`: `boolean` (default `true`)
+  - `showStatusBar`: `boolean` (default `true`)
+  - `pinnedFolders`: `BreadcrumbItem[]` (default `[]`, sanitized & deduped case-insensitively)
+  - `recentFolders`: `BreadcrumbItem[]` (default `[]`, sanitized, deduped case-insensitively, capped at `8`; pinned items are filtered out from Recent display in `QuickAccessRail.tsx`)
+- Atomic persistence: `saveSettings()` writes `settings.json.tmp` and renames into place.
+
+### Vite Dev API Bridge (`vite.config.ts`)
+- Registered with `apply: 'serve'`, so production builds (`dist/`) contain zero server middleware or Node imports.
+- Handles `POST /__bubble_dev_api/:method` with strict `Object.prototype.hasOwnProperty.call(handlers, method)` guard, `405` on non-POST, `404` on unknown methods, `400` on malformed JSON, `204` on `undefined` returns, and `8 MB` body cap.
+- `src/utils/bubbleApi.ts` detects `isElectronRenderer()` and transparently routes calls either to `window.bubbleApi` or `fetch('/__bubble_dev_api/' + method, ...)`.
+
+### Delegated Hover Hints (`src/components/Tooltip.tsx`)
+- `<TooltipProvider />` mounts once inside `App.tsx` and attaches capturing listeners (`pointerover`, `pointerout`, `focusin`, `focusout`, `pointerdown`, `keydown`, `scroll`, `resize`) across the document.
+- Reads `data-tooltip`, `data-tooltip-shortcut`, `data-tooltip-detail`, and `data-tooltip-placement` from the closest matching anchor, portals `.bubble-tooltip` to `document.body` (`z-index: 950`), auto-flips on tight edges, and clamps strictly inside the viewport (`8px` margin).
+- Use `tooltipProps(label, shortcut?, detail?, placement?)` or `<Tooltip>` to emit attributes and matching `aria-label` without native `title=`.
+
+### Keybinds (`shared/keybinds.ts` & `src/hooks/useKeybinds.ts`)
+- Canonical keyboard order: `Ctrl+Alt+Shift+Meta+<Key>` (letters uppercased, space as `Space`, backtick as `` ` ``).
+- Mouse/wheel tokens: `WheelDown`, `WheelUp`, `MouseBack`, `MouseForward`, `MiddleClick`.
+- `findKeybindConflicts()` allows disjoint groups (`'folder'` vs `'file'`) to share `Enter` (`openFolder` / `openFile`) with zero conflicts across all 43 default actions.
+- Wheel smoothing (`useKeybinds.ts`): accumulates `deltaY` against `snappy: 40`, `balanced: 85`, `smooth: 130`, applies `invertScroll`, `45ms` cooldown, `180ms` idle reset. Active only when `captureWheel` is `true` (Orbit view).
 
 ---
 
-## 6. Orbital Geometry & Visual Tuning
+## 6. Orbital Geometry & Responsive Layout
 
-`src/utils/orbitLayout.ts` holds all radial math as pure functions (no DOM dependencies):
-- `computeOrbitSlots(totalItems, selectedIndex, maxVisible, radiusX, radiusY)`:
-  - `offset === 0` (the focused item) is always placed at `-Math.PI / 2` (12 o'clock) with `scale: 1.16` and `zIndex: 50`.
-  - If `totalItems <= maxVisible`, items are evenly distributed around `2π`.
-  - If `totalItems > maxVisible`, a circular window of `maxVisible` items surrounds `selectedIndex`, gently tapering scale and opacity at the edges near 6 o'clock.
-- `BubbleOrbit.tsx` measures the stage via `ResizeObserver` and derives responsive `radiusX` / `radiusY`.
-- Bubbles are React-keyed by `item.path` so scrolling smoothly interpolates CSS `transform` and `opacity` using `--orbit-spring` (`cubic-bezier(0.22, 1, 0.36, 1)`).
-- Transition speed classes (`speed-normal`, `speed-fast`, `speed-reduced`) live in `src/styles/global.css`.
+- `src/utils/orbitLayout.ts` (pure, DOM-free):
+  - `offset === 0` (focused item) is always anchored directly beneath the parent at **`Math.PI / 2` (6 o'clock)** with `scale: 1.16`, `opacity: 1`, `zIndex: 50`.
+  - Upper-hemisphere slots (`y < 0`) receive `zIndex < 28` so they glide behind `.orbit-top-fade` and emerge smoothly as the user scrolls.
+  - Lower non-focused slots use `zIndex >= 30`.
+  - `getBubblePurpleTint(key)` deterministically hashes paths to `'none'`, `'soft'`, or `'deep'`.
+- `BubbleOrbit.tsx` measures the stage via `ResizeObserver`, derives `radiusX`/`radiusY`, and adds `.is-compact-stage` when `width < 680 || height < 480` so the focused pill, center bubble, and sibling orbs scale cleanly without overlapping even at `960x660` with both side panes open.
+- CSS responsive breakpoints in `src/styles/global.css` (`1040px` and `880px`) tighten side panes, balance Details columns, keep the Address Bar breadcrumbs truncated cleanly before actions, and keep `.action-hud` on a single horizontal line.
 
 ---
 
@@ -143,37 +215,34 @@ All renderer-to-main calls go exclusively through `window.bubbleApi` (defined in
 
 ### A. Add a New Customizable Keybind Action
 1. Add the union member to `KeybindAction` in `shared/types.ts`.
-2. Add its default binding array to `DEFAULT_KEYBINDS` and metadata entry (label, description, category, conflictGroup) to `KEYBIND_ACTION_META` in `shared/keybinds.ts`.
-3. Add the action to `orderedActions` inside `src/hooks/useKeybinds.ts` in appropriate priority order.
-4. Handle the new `case` inside `handleAction` in `src/App.tsx`.
-5. (Optional) Show a chip for it in `src/components/ActionHud.tsx`.
-6. Update or add unit tests in `tests/keybinds.test.ts` and `tests/settingsStore.test.ts`.
-   - `SettingsModal.tsx` renders all entries from `KEYBIND_ACTION_META` automatically — no modal edit needed.
+2. Add defaults to `DEFAULT_KEYBINDS` and metadata to `KEYBIND_ACTION_META` in `shared/keybinds.ts`.
+3. Add the action to `ORDERED_ACTIONS` in `src/hooks/useKeybinds.ts` in modifier-specificity order.
+4. Handle the `case` inside `handleAction` in `src/App.tsx`.
+5. Update `tests/keybinds.test.ts` (and `README.md` controls table if user-facing). `SettingsModal.tsx` renders all `KEYBIND_ACTION_META` entries automatically.
 
-### B. Add a New Built-in IDE Preset
-1. Add an entry to `IDE_PRESET_DEFINITIONS` in `electron/ideService.ts` with `id`, `name`, `executable`, `argsTemplate` (using `{path}`), `commandNames`, and `candidatePaths()`.
-2. Prefer real `.exe` install paths in `candidatePaths()` so `launchIde()` can use `shell: false` direct spawning.
-3. Run `npm run typecheck && npm test && npm run build`.
+### B. Add a New IPC Method
+1. Add the signature to `BubbleApi` in `shared/types.ts`.
+2. Forward via `ipcRenderer.invoke` (or `on`) in `electron/preload.ts`.
+3. Register `ipcMain.handle` (or `webContents.send`) in `electron/main.ts`.
+4. Add the matching dev handler in `vite.config.ts` (`createBubbleDevApiPlugin`).
+5. Expose the wrapper method in `src/utils/bubbleApi.ts`.
 
 ### C. Add a New Persistent Setting
-1. Add the field and type to `AppSettings` in `shared/types.ts`.
-2. Set its default in `createDefaultSettings()` and validate/clamp it in `mergeWithDefaults()` in `electron/settingsStore.ts`.
+1. Add the field to `AppSettings` in `shared/types.ts`.
+2. Add default & strict validation/clamping in `electron/settingsStore.ts`.
 3. Update `FALLBACK_SETTINGS` in `src/App.tsx`.
-4. Add UI controls in `src/components/SettingsModal.tsx` and wire the behavior into `App.tsx`, hooks, or Electron main.
+4. Add controls (with `tooltipProps(...)`) in `src/components/SettingsModal.tsx`.
 5. Add validation assertions in `tests/settingsStore.test.ts`.
-
-### D. Modify Orbital Visuals or Transitions
-1. Pure positioning/windowing changes → `src/utils/orbitLayout.ts` (update `tests/orbitLayout.test.ts`).
-2. Center/orbit node markup or icons → `src/components/BubbleOrbit.tsx`.
-3. Colors, glassmorphism, glow, or spring curves → `src/styles/global.css`.
 
 ---
 
-## 8. Windows-Specific Gotchas
+## 8. Cross-Platform & Windows-Specific Gotchas
 
-1. **Drive enumeration without `wmic`**: `wmic` is removed/deprecated on newer Windows builds. `electron/fsService.ts` uses `powershell.exe -NoProfile -NonInteractive` with `[System.IO.DriveInfo]::GetDrives()` and handles both single-object and array JSON output, plus a parallel `A:\`–`Z:\` `fs.access` fallback.
-2. **Node 24 `spawn()` with `.cmd`/`.bat` shims**: Calling `spawn('foo.cmd', args, { shell: false })` throws `EINVAL` on Node 24+ on Windows. `electron/ideService.ts` uses `shell: false` only for direct `.exe` paths containing a path separator, and `shell: true` with `quoteShellArg()` for `.cmd`/`.bat` or bare command names.
-3. **Permission-restricted folders (`EACCES` / `EPERM`)**: System directories like `System Volume Information` or `Recovery` must never crash navigation. `listDirectory()` returns an empty `items` array plus a friendly `error` string rendered inside `BubbleOrbit.tsx`.
-4. **`dist-electron` path invariant**: Because `tsconfig.electron.json` has `"rootDir": "."` and includes both `electron/**/*` and `shared/**/*`, compiled files land at `dist-electron/electron/main.js` and `dist-electron/electron/preload.js`. Production HTML resolves via `path.join(__dirname, '../../dist/index.html')` inside `electron/main.ts`.
-5. **Custom titlebar drag region**: `electron/main.ts` uses `titleBarStyle: 'hidden'` + `titleBarOverlay` on Windows. Interactive elements inside `.titlebar` must carry `.no-drag` (`-webkit-app-region: no-drag`), and right padding (`148px`) reserves space for native min/max/close buttons.
-6. **File stat cap for instant scrolling**: `populateFileStats()` skips bulk `fs.stat()` when a directory contains more than `200` files so navigating huge folders (e.g., `Windows\System32` or `node_modules`) stays instantaneous.
+1. **Drive enumeration without `wmic`**: `electron/fsService.ts` uses `powershell.exe -NoProfile -NonInteractive` with `[System.IO.DriveInfo]::GetDrives()` plus a parallel `A:\`–`Z:\` `fs.access` fallback on Windows (and mounts `/` + `Home` on Linux/macOS).
+2. **Node 24 `spawn()` with `.cmd`/`.bat` shims**: `electron/ideService.ts` uses `shell: false` only for direct executable paths containing a path separator, and `shell: true` with `quoteShellArg()` for `.cmd`/`.bat` or bare command names.
+3. **Permission-restricted folders (`EACCES` / `EPERM`)**: `listDirectory()` returns an empty `items` array plus a friendly `error` string rendered cleanly inside all 3 views.
+4. **Electron main/Node safety**: Always route `app`, `shell`, and `clipboard` calls through `electron/platformShell.ts`. Do not import `'electron'` at the top level of shared/service files.
+5. **`dist-electron` path invariant**: `tsconfig.electron.json` compiles `electron/**/*` and `shared/**/*` with `"rootDir": "."` to `dist-electron/electron/main.js` and `dist-electron/electron/preload.js`. Production HTML resolves via `path.join(__dirname, '../../dist/index.html')`.
+6. **Custom titlebar drag region**: `electron/main.ts` uses `titleBarStyle: 'hidden'` + `titleBarOverlay` (`height: 40`) on Windows. Interactive elements inside `.titlebar` carry `.no-drag`, and right padding (`148px`) reserves space for native min/max/close buttons.
+7. **Zip Slip defense**: `electron/archiveService.ts` rejects null bytes, leading slashes, drive prefixes, backslash escapes, `..` traversal, symlink chains, and out-of-bounds targets before extracting any entry.
+8. **File stat cap**: `populateFileStats()` skips bulk `fs.stat()` on directories with >200 files so large directories stay instantaneous.

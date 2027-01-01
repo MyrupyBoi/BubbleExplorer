@@ -92,11 +92,13 @@ export const ActionHud: React.FC<ActionHudProps> = ({
 
   const ideName = activeIde?.name ?? 'IDE';
   const openLabel = isFileFocused ? 'Open File' : 'Open Folder';
+  const isParentFallback =
+    shiftEnterTarget !== 'current' && isFileFocused && !isRootThisPc;
 
   return (
     <footer className="action-hud" aria-label="Active controls">
       <div
-        className="hud-chip"
+        className="hud-chip hud-chip-scroll"
         {...tooltipProps(
           isOrbitView ? 'Scroll orbit' : 'Navigate items',
           `${navPrevKey} / ${navNextKey}`,
@@ -136,14 +138,16 @@ export const ActionHud: React.FC<ActionHudProps> = ({
 
       <button
         type="button"
-        className={`hud-chip is-interactive is-accent ${!canOpenIde ? 'is-muted' : ''}`}
+        className={`hud-chip hud-chip-ide is-interactive is-accent ${!canOpenIde ? 'is-muted' : ''}`}
         onClick={onOpenIde}
         disabled={!canOpenIde}
         {...tooltipProps(
           canOpenIde ? `Open in ${ideName}` : `Open in ${ideName} (unavailable)`,
           ideKey,
           canOpenIde
-            ? `Launch ${ideName} at "${ideTargetLabel}"`
+            ? isParentFallback
+              ? `Launch ${ideName} at containing folder "${ideTargetLabel}"`
+              : `Launch ${ideName} at "${ideTargetLabel}"`
             : 'Navigate into a drive or folder to open it in your IDE',
           'top'
         )}
@@ -152,9 +156,15 @@ export const ActionHud: React.FC<ActionHudProps> = ({
         <kbd>{ideKey}</kbd>
         <span className="hud-label">
           {canOpenIde ? (
-            <>
-              Open <strong>{ideTargetLabel}</strong> in {ideName}
-            </>
+            isParentFallback ? (
+              <>
+                Open folder in {ideName}
+              </>
+            ) : (
+              <>
+                Open <strong>{ideTargetLabel}</strong> in {ideName}
+              </>
+            )
           ) : (
             `Open in ${ideName}`
           )}

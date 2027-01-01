@@ -388,6 +388,9 @@ export const GridView: React.FC<GridViewProps> = ({
                     e.stopPropagation();
                     onItemClick(item, index, e);
                   }}
+                  data-tooltip={isSelected ? 'Deselect item' : 'Select item'}
+                  data-tooltip-detail="Ctrl+Click to toggle · Shift+Click for range"
+                  data-tooltip-placement="right"
                 >
                   {isSelected && <Check size={11} strokeWidth={2.8} />}
                 </button>

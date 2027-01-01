@@ -31,6 +31,7 @@ import type {
 } from '../../shared/types';
 import { bubbleApi } from '../utils/bubbleApi';
 import { KeybindRecorder } from './KeybindRecorder';
+import { tooltipProps } from './Tooltip';
 
 type SettingsTab = 'ide' | 'keybinds' | 'feel';
 
@@ -178,7 +179,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="Close settings"
+            {...tooltipProps('Close settings', 'Esc', 'Return to explorer', 'bottom')}
           >
             <X size={18} />
           </button>
@@ -191,6 +192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             aria-selected={activeTab === 'ide'}
             className={`tab-btn ${activeTab === 'ide' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('ide')}
+            {...tooltipProps('IDE & Behavior', undefined, 'Choose default IDE and display filters', 'bottom')}
           >
             <Code2 size={15} />
             <span>IDE & Behavior</span>
@@ -201,6 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             aria-selected={activeTab === 'keybinds'}
             className={`tab-btn ${activeTab === 'keybinds' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('keybinds')}
+            {...tooltipProps('Keybinds', undefined, 'Rebind keyboard, wheel, and mouse shortcuts', 'bottom')}
           >
             <Keyboard size={15} />
             <span>Keybinds</span>
@@ -214,6 +217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             aria-selected={activeTab === 'feel'}
             className={`tab-btn ${activeTab === 'feel' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('feel')}
+            {...tooltipProps('Navigation & Feel', undefined, 'Configure layout defaults and orbital ring motion', 'bottom')}
           >
             <Sliders size={15} />
             <span>Navigation & Feel</span>
@@ -233,6 +237,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="ghost-btn"
                   onClick={onScanIdes}
                   disabled={scanningIdes}
+                  {...tooltipProps('Re-scan IDEs', undefined, 'Detect installed IDEs and custom executables again', 'left')}
                 >
                   <RefreshCw size={14} className={scanningIdes ? 'spin' : ''} />
                   <span>{scanningIdes ? 'Scanning...' : 'Re-scan'}</span>
@@ -242,6 +247,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="ide-grid">
                 {ides.map((ide) => {
                   const selected = settings.selectedIdeId === ide.id;
+                  const resolvedPath = ide.detectedPath ?? ide.executable;
                   return (
                     <div
                       key={ide.id}
@@ -258,6 +264,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onUpdateSettings({ ...settings, selectedIdeId: ide.id });
                         }
                       }}
+                      {...tooltipProps(
+                        selected ? `${ide.name} (Selected)` : `Select ${ide.name}`,
+                        undefined,
+                        ide.detected ? `Detected at ${resolvedPath}` : `Command: ${resolvedPath}`,
+                        'top'
+                      )}
                     >
                       <div className="ide-card-top">
                         <div className="ide-title-group">
@@ -280,16 +292,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 e.stopPropagation();
                                 handleDeleteCustomIde(ide.id);
                               }}
-                              title="Remove custom IDE"
-                              aria-label={`Remove ${ide.name}`}
+                              {...tooltipProps(`Remove ${ide.name}`, undefined, 'Delete this custom IDE entry', 'top')}
                             >
                               <Trash2 size={13} />
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="ide-path" title={ide.detectedPath ?? ide.executable}>
-                        {ide.detectedPath ?? ide.executable}
+                      <div className="ide-path" data-tooltip={resolvedPath}>
+                        {resolvedPath}
                       </div>
                     </div>
                   );
@@ -301,21 +312,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="custom-ide-row">
                   <input
                     type="text"
-                    placeholder="Display name (e.g. Neovim)"
+                    placeholder="Name (e.g. Neovim)"
+                    aria-label="Custom IDE display name"
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
+                    {...tooltipProps('Display name', undefined, 'Label shown in menus and action hints', 'top')}
                   />
                   <div className="exec-picker-group">
                     <input
                       type="text"
                       placeholder="Path to .exe or command"
+                      aria-label="Custom IDE executable path"
                       value={customExec}
                       onChange={(e) => setCustomExec(e.target.value)}
+                      {...tooltipProps('Executable or command', undefined, 'Full path to an executable or command on PATH', 'top')}
                     />
                     <button
                       type="button"
                       className="ghost-btn"
                       onClick={() => void handleBrowseCustomIde()}
+                      {...tooltipProps('Browse', undefined, 'Pick an executable file from disk', 'top')}
                     >
                       <FolderSearch size={14} />
                       <span>Browse</span>
@@ -325,14 +341,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="text"
                     className="args-input"
                     placeholder="Args ({path})"
+                    aria-label="Custom IDE launch arguments"
                     value={customArgs}
                     onChange={(e) => setCustomArgs(e.target.value)}
-                    title="Use {path} where the folder path should be inserted"
+                    {...tooltipProps('Launch arguments', undefined, 'Use {path} where the target folder path should be inserted', 'top')}
                   />
                   <button
                     type="submit"
                     className="primary-btn"
                     disabled={!customName.trim() || !customExec.trim()}
+                    {...tooltipProps('Add custom IDE', undefined, 'Save and select this custom IDE preset', 'top')}
                   >
                     <Plus size={14} />
                     <span>Add</span>
@@ -353,9 +371,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="segmented-control">
                     {(
                       [
-                        { value: 'focused', label: 'Focused Folder' },
-                        { value: 'current', label: 'Current Center' },
-                      ] as Array<{ value: ShiftEnterTarget; label: string }>
+                        {
+                          value: 'focused',
+                          label: 'Focused Folder',
+                          detail: 'Open the focused folder/drive, falling back to current folder for files',
+                        },
+                        {
+                          value: 'current',
+                          label: 'Current Center',
+                          detail: 'Always open the currently displayed folder in your IDE',
+                        },
+                      ] as Array<{ value: ShiftEnterTarget; label: string; detail: string }>
                     ).map((opt) => (
                       <button
                         key={opt.value}
@@ -364,6 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           onUpdateSettings({ ...settings, shiftEnterTarget: opt.value })
                         }
+                        {...tooltipProps(opt.label, undefined, opt.detail, 'top')}
                       >
                         {opt.label}
                       </button>
@@ -384,6 +411,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, minimizeOnIdeOpen: e.target.checked })
                     }
+                    {...tooltipProps('Minimize on IDE launch', undefined, 'Minimize the window after launching a folder in your IDE', 'left')}
                   />
                 </label>
 
@@ -400,6 +428,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, foldersOnly: e.target.checked })
                     }
+                    {...tooltipProps('Folders & drives only', formatBindingForDisplay(settings.keybinds.toggleFoldersOnly[0] ?? 'Ctrl+F'), 'Hide regular files in directory views', 'left')}
                   />
                 </label>
 
@@ -416,6 +445,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, showHidden: e.target.checked })
                     }
+                    {...tooltipProps('Show hidden items', formatBindingForDisplay(settings.keybinds.toggleHidden[0] ?? 'Ctrl+H'), 'Show dotfiles and system entries', 'left')}
                   />
                 </label>
               </div>
@@ -429,10 +459,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <h3>Customizable Keybinds</h3>
                   <p>
                     Bind keyboard combos, scroll wheel, or mouse side buttons to any action.
-                    <code>openFolder</code> and <code>openFile</code> can safely share <code>Enter</code>.
+                    <strong> Open Folder</strong> and <strong>Open File</strong> can safely share{' '}
+                    <code>Enter</code>.
                   </p>
                 </div>
-                <button type="button" className="ghost-btn" onClick={handleResetAllKeybinds}>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={handleResetAllKeybinds}
+                  {...tooltipProps('Reset all keybinds', undefined, 'Restore all 43 shortcuts to default bindings', 'left')}
+                >
                   <RotateCcw size={14} />
                   <span>Reset Defaults</span>
                 </button>
@@ -480,9 +516,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     <span
                                       key={binding}
                                       className={`binding-chip ${isConflicting ? 'is-conflict' : ''}`}
-                                      title={
+                                      data-tooltip={
                                         isConflicting
-                                          ? `Also bound to: ${conflicts[binding].join(', ')}`
+                                          ? `Conflict: also bound to ${conflicts[binding].join(', ')}`
                                           : undefined
                                       }
                                     >
@@ -490,7 +526,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handleRemoveBinding(meta.action, binding)}
-                                        aria-label={`Remove ${binding} from ${meta.label}`}
+                                        {...tooltipProps(`Remove ${formatBindingForDisplay(binding)}`, undefined, `Unbind from ${meta.label}`, 'top')}
                                       >
                                         <X size={11} />
                                       </button>
@@ -508,6 +544,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     type="button"
                                     className="bind-add-btn"
                                     onClick={() => setRecordingAction(meta.action)}
+                                    {...tooltipProps('Add binding', undefined, `Press a key combo, wheel scroll, or mouse button for ${meta.label}`, 'top')}
                                   >
                                     <Plus size={12} />
                                     <span>Bind</span>
@@ -519,8 +556,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 className="icon-btn subtle"
                                 onClick={() => handleResetAction(meta.action)}
-                                title={`Reset ${meta.label} to default`}
-                                aria-label={`Reset ${meta.label}`}
+                                {...tooltipProps(`Reset ${meta.label}`, undefined, 'Restore default shortcut binding', 'left')}
                               >
                                 <RotateCcw size={13} />
                               </button>
@@ -550,10 +586,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="segmented-control">
                     {(
                       [
-                        { value: 'orbit', label: 'Orbit' },
-                        { value: 'details', label: 'Details' },
-                        { value: 'grid', label: 'Grid' },
-                      ] as Array<{ value: ViewMode; label: string }>
+                        { value: 'orbit', label: 'Orbit', detail: 'Signature radial bubble ring' },
+                        { value: 'details', label: 'Details', detail: 'Sortable multi-column table' },
+                        { value: 'grid', label: 'Grid', detail: 'Tiles with live image thumbnails' },
+                      ] as Array<{ value: ViewMode; label: string; detail: string }>
                     ).map((opt) => (
                       <button
                         key={opt.value}
@@ -562,6 +598,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           onUpdateSettings({ ...settings, defaultViewMode: opt.value })
                         }
+                        {...tooltipProps(`${opt.label} view`, undefined, opt.detail, 'top')}
                       >
                         {opt.label}
                       </button>
@@ -582,6 +619,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, showQuickAccess: e.target.checked })
                     }
+                    {...tooltipProps('Show Quick Access rail', formatBindingForDisplay(settings.keybinds.toggleQuickAccess[0] ?? 'Ctrl+B'), 'Toggle the left navigation sidebar', 'left')}
                   />
                 </label>
 
@@ -598,6 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, showPreviewPane: e.target.checked })
                     }
+                    {...tooltipProps('Show preview pane', formatBindingForDisplay(settings.keybinds.togglePreview[0] ?? 'Alt+P'), 'Toggle the right-hand inspector drawer', 'left')}
                   />
                 </label>
 
@@ -614,6 +653,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, showStatusBar: e.target.checked })
                     }
+                    {...tooltipProps('Show status bar', undefined, 'Toggle bottom item counts, clipboard, and undo bar', 'left')}
                   />
                 </label>
               </div>
@@ -631,10 +671,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="segmented-control">
                     {(
                       [
-                        { value: 'snappy', label: 'Snappy' },
-                        { value: 'balanced', label: 'Balanced' },
-                        { value: 'smooth', label: 'Smooth' },
-                      ] as Array<{ value: ScrollSensitivity; label: string }>
+                        { value: 'snappy', label: 'Snappy', detail: 'Low threshold (40px) for fast stepping' },
+                        { value: 'balanced', label: 'Balanced', detail: 'Medium threshold (85px)' },
+                        { value: 'smooth', label: 'Smooth', detail: 'High threshold (130px) for deliberate control' },
+                      ] as Array<{ value: ScrollSensitivity; label: string; detail: string }>
                     ).map((opt) => (
                       <button
                         key={opt.value}
@@ -643,6 +683,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           onUpdateSettings({ ...settings, scrollSensitivity: opt.value })
                         }
+                        {...tooltipProps(opt.label, undefined, opt.detail, 'top')}
                       >
                         {opt.label}
                       </button>
@@ -663,6 +704,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, invertScroll: e.target.checked })
                     }
+                    {...tooltipProps('Invert scroll direction', undefined, 'Reverse mouse wheel rotation inside Orbit view', 'left')}
                   />
                 </label>
 
@@ -679,6 +721,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       min={6}
                       max={14}
                       step={1}
+                      aria-label="Max visible bubbles in ring"
                       value={settings.maxVisibleBubbles}
                       onChange={(e) =>
                         onUpdateSettings({
@@ -686,6 +729,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           maxVisibleBubbles: Number(e.target.value),
                         })
                       }
+                      {...tooltipProps(`Max bubbles: ${settings.maxVisibleBubbles}`, undefined, 'Circularly window folders larger than this count (6–14)', 'top')}
                     />
                     <span className="slider-value">{settings.maxVisibleBubbles}</span>
                   </div>
@@ -701,10 +745,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="segmented-control">
                     {(
                       [
-                        { value: 'normal', label: 'Normal' },
-                        { value: 'fast', label: 'Fast' },
-                        { value: 'reduced', label: 'Reduced' },
-                      ] as Array<{ value: AnimationSpeed; label: string }>
+                        { value: 'normal', label: 'Normal', detail: 'Standard spring motion' },
+                        { value: 'fast', label: 'Fast', detail: 'Snappier shorter transitions' },
+                        { value: 'reduced', label: 'Reduced', detail: 'Minimal motion for comfort' },
+                      ] as Array<{ value: AnimationSpeed; label: string; detail: string }>
                     ).map((opt) => (
                       <button
                         key={opt.value}
@@ -713,6 +757,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           onUpdateSettings({ ...settings, animationSpeed: opt.value })
                         }
+                        {...tooltipProps(opt.label, undefined, opt.detail, 'top')}
                       >
                         {opt.label}
                       </button>
@@ -729,11 +774,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             className="ghost-btn danger-hover"
             onClick={onResetAllSettings}
+            {...tooltipProps('Reset all settings', undefined, 'Restore default IDE, layout, feel, and keybind settings', 'top')}
           >
             <RotateCcw size={14} />
             <span>Reset All Settings</span>
           </button>
-          <button type="button" className="primary-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={onClose}
+            {...tooltipProps('Done', 'Esc', 'Close settings modal', 'top')}
+          >
             Done
           </button>
         </footer>

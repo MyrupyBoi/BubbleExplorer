@@ -56,16 +56,25 @@ This roadmap specifies the architecture, contracts, module ownership, design tok
 
 ### Pillar 7 — Unified Obsidian-Purple Hover Hints & User-Perspective Testing
 - Unified `Tooltip.tsx` component with obsidian-purple glass styling and live keybind cap badges synced from `settings.keybinds` across every toolbar button, sidebar row, view switcher, modal action, and status control.
-- User-perspective end-to-end verification checklist:
-  - [ ] Launch opens at `"This PC"` with drives orbiting around center and focused item at 6 o'clock beneath the top fade veil.
-  - [ ] Create folder/file, rename (`F2`), duplicate (`Ctrl+D`), copy/cut/paste with Replace / Keep Both / Skip conflict handling, and undo (`Ctrl+Z`).
-  - [ ] Trash (`Delete`) and permanent delete (`Shift+Delete` with confirmation); external file change refreshes via `fs.watch` and manual `F5`.
-  - [ ] Open/switch/close multiple tabs, navigate Back/Forward/Up, edit address bar using `~` and `%USERPROFILE%`/`%HOME%`, pin/unpin Quick Access entries.
-  - [ ] Switch between Orbit (`Ctrl+1`), Details (`Ctrl+2`), and Grid (`Ctrl+3`) views and sort by Name, Modified, Size, and Type (asc/desc).
-  - [ ] Multi-select with `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Space`; verify viewport-clamped context menu stays on screen near edges; drag-and-drop moves/copies cleanly.
-  - [ ] Deep Search (`Ctrl+Shift+F`), Preview Pane (`Alt+P`) for text/image/zip/folder, Properties (`Alt+Enter`) with read-only toggle and SHA-256 hash, ZIP compress/extract, Open Terminal Here.
-  - [ ] Hovering controls displays unified obsidian-purple tooltips reflecting customized keybinds.
-  - [ ] `npm run typecheck`, `npm test`, and `npm run build` pass with zero errors.
+- User-perspective end-to-end verification checklist (verified via `scripts/verify-ux.py` + Wave 3 live Playwright & Electron smoke audit):
+  - [x] Launch opens at `"This PC"` with drives orbiting around center and focused item at 6 o'clock beneath the top fade veil.
+  - [x] Create folder/file, rename (`F2` stem select + inline validation), duplicate (`Ctrl+D`), copy/cut/paste with Replace / Keep Both (`" - Copy"`) / Skip conflict handling, and undo (`Ctrl+Z`).
+  - [x] Recycle Bin (`Delete`) and permanent delete (`Shift+Delete` with confirmation); external file change refreshes via `fs.watch` and manual `F5`.
+  - [x] Open/switch/close multiple tabs, navigate Back/Forward/Up, edit address bar using `~` and `%USERPROFILE%`/`%HOME%`, pin/unpin Quick Access entries (deduplicated from Recent).
+  - [x] Switch between Orbit (`Ctrl+1`), Details (`Ctrl+2`), and Grid (`Ctrl+3`) views and sort by Name, Modified, Size, and Type (asc/desc) with natural numbering and `object-fit: contain` thumbnails.
+  - [x] Multi-select with `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Space`; viewport-clamped context menu with keyboard arrow navigation; drag-and-drop moves/copies cleanly.
+  - [x] Deep Search (`Ctrl+Shift+F`), Preview Pane (`Alt+P`) for text/image/zip/folder, Properties (`Alt+Enter`) with read-only toggle and wrapped SHA-256 hash + copy, ZIP compress/extract, Open Terminal Here.
+  - [x] Hovering controls displays unified obsidian-purple tooltips reflecting customized keybinds with zero native `title` leaks.
+  - [x] `npm run typecheck`, `npm test` (10/10 files, 75/75 tests), `npm run build`, and `python3 scripts/verify-ux.py` pass with zero errors.
+
+### Wave 3 Polish Summary
+- Fixed `PropertiesModal` SHA-256 overflow by constraining `.props-grid` children and wrapping full digest with a `Copy Hash` button.
+- Reset unthemed white border on `.titlebar-brand` and added inline SVG purple-orb favicon in `index.html` to eliminate `/favicon.ico` 404 console errors.
+- Fixed `960x660` breadcrumb truncation/overlap, compact Orbit stage sizing (`.is-compact-stage`), single-line `ActionHud`, and rebalanced `DetailsView` column widths.
+- Fixed `ContextMenu` keyboard `ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter` focus navigation and widened menu to avoid label truncation.
+- Repositioned `Toast` to bottom-right clear of the Address Bar and centered modals; fixed `PreviewPane` folder/ZIP spacing and `SearchResultsOverlay` key hint spacing.
+- Changed `GridView` thumbnails to `object-fit: contain`, deduplicated pinned folders out of Quick Access `Recent`, softened `.orbit-top-fade` veil for readability, aligned `"Move to Recycle Bin"` wording, and eliminated all native `title=` attributes in favor of delegated `data-tooltip` hints.
+- Added `tests/fileDialogs.test.ts` and self-cleaning Playwright E2E runner `scripts/verify-ux.py`.
 
 ---
 

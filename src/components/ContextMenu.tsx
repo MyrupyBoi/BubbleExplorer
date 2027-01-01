@@ -53,9 +53,17 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 }) => {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const keyboardNavRef = useRef(false);
+  const focusedIndexRef = useRef(-1);
+  const entriesRef = useRef(entries);
+  const onCloseRef = useRef(onClose);
   const [position, setPosition] = useState<{ left: number; top: number }>({ left: x, top: y });
   const [positioned, setPositioned] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(-1);
+
+  focusedIndexRef.current = focusedIndex;
+  entriesRef.current = entries;
+  onCloseRef.current = onClose;
 
   const clampPosition = useCallback(() => {
     const el = menuRef.current;
@@ -84,6 +92,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   useLayoutEffect(() => {
     setPositioned(false);
     setFocusedIndex(-1);
+    keyboardNavRef.current = false;
     clampPosition();
   }, [clampPosition, entries]);
 
@@ -92,7 +101,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     if (el) {
       el.focus({ preventScroll: true });
     }
-  }, [x, y]);
+  }, [x, y, entries]);
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
@@ -133,91 +142,122 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     const btn = itemRefs.current.get(focusedIndex);
     if (btn) {
       btn.scrollIntoView({ block: 'nearest' });
+      if (keyboardNavRef.current) {
+        btn.focus({ preventScroll: true });
+        keyboardNavRef.current = false;
+      }
     }
   }, [focusedIndex]);
 
-  const moveFocus = (delta: 1 | -1) => {
-    const total = entries.length;
+  const moveFocus = useCallback((delta: 1 | -1) => {
+    const list = entriesRef.current;
+    const total = list.length;
     if (total === 0) return;
 
-    const start = focusedIndex < 0 ? (delta === 1 ? -1 : 0) : focusedIndex;
+    const current = focusedIndexRef.current;
+    const start = current < 0 ? (delta === 1 ? -1 : 0) : current;
     for (let step = 1; step <= total; step++) {
       const candidate = (start + delta * step + total) % total;
-      if (isFocusableItem(entries[candidate])) {
+      if (isFocusableItem(list[candidate])) {
+        keyboardNavRef.current = true;
         setFocusedIndex(candidate);
         return;
       }
     }
-  };
+  }, []);
 
-  const focusEdge = (edge: 'first' | 'last') => {
+  const focusEdge = useCallback((edge: 'first' | 'last') => {
+    const list = entriesRef.current;
     if (edge === 'first') {
-      for (let i = 0; i < entries.length; i++) {
-        if (isFocusableItem(entries[i])) {
+      for (let i = 0; i < list.length; i++) {
+        if (isFocusableItem(list[i])) {
+          keyboardNavRef.current = true;
           setFocusedIndex(i);
           return;
         }
       }
     } else {
-      for (let i = entries.length - 1; i >= 0; i--) {
-        if (isFocusableItem(entries[i])) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (isFocusableItem(list[i])) {
+          keyboardNavRef.current = true;
           setFocusedIndex(i);
           return;
         }
       }
     }
-  };
+  }, []);
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-      return;
-    }
-
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      event.stopPropagation();
-      moveFocus(1);
-      return;
-    }
-
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      event.stopPropagation();
-      moveFocus(-1);
-      return;
-    }
-
-    if (event.key === 'Home') {
-      event.preventDefault();
-      event.stopPropagation();
-      focusEdge('first');
-      return;
-    }
-
-    if (event.key === 'End') {
-      event.preventDefault();
-      event.stopPropagation();
-      focusEdge('last');
-      return;
-    }
-
-    if (event.key === 'Tab') {
-      onClose();
-      return;
-    }
-
-    if (event.key === 'Enter' || event.key === ' ') {
-      const active = focusedIndex >= 0 ? entries[focusedIndex] : undefined;
-      if (active && active.type === 'item' && !active.disabled) {
+  const processKeyEvent = useCallback(
+    (event: KeyboardEvent | React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
-        active.onSelect();
+        onCloseRef.current();
+        return;
       }
-    }
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        moveFocus(1);
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        moveFocus(-1);
+        return;
+      }
+
+      if (event.key === 'Home') {
+        event.preventDefault();
+        event.stopPropagation();
+        focusEdge('first');
+        return;
+      }
+
+      if (event.key === 'End') {
+        event.preventDefault();
+        event.stopPropagation();
+        focusEdge('last');
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        onCloseRef.current();
+        return;
+      }
+
+      if (event.key === 'Enter' || event.key === ' ') {
+        const idx = focusedIndexRef.current;
+        const active = idx >= 0 ? entriesRef.current[idx] : undefined;
+        if (active && active.type === 'item' && !active.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          onCloseRef.current();
+          active.onSelect();
+        }
+      }
+    },
+    [focusEdge, moveFocus]
+  );
+
+  // Capture arrow/escape navigation even if focus slipped back to document.body.
+  useEffect(() => {
+    const handleDocumentKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) {
+        return;
+      }
+      processKeyEvent(event);
+    };
+    document.addEventListener('keydown', handleDocumentKeyDown, true);
+    return () => document.removeEventListener('keydown', handleDocumentKeyDown, true);
+  }, [processKeyEvent]);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    processKeyEvent(event);
   };
 
   if (typeof document === 'undefined') {

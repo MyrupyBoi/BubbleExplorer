@@ -367,10 +367,22 @@ export const CreateEntryModal: React.FC<CreateEntryModalProps> = ({
         </div>
 
         <div className="modal-footer dialog-footer">
-          <button type="button" className="ghost-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onClose}
+            data-tooltip="Cancel"
+            data-tooltip-shortcut="Esc"
+          >
             Cancel
           </button>
-          <button type="submit" className="primary-btn" disabled={Boolean(validationError)}>
+          <button
+            type="submit"
+            className="primary-btn"
+            disabled={Boolean(validationError)}
+            data-tooltip={mode === 'folder' ? 'Create folder' : 'Create file'}
+            data-tooltip-shortcut="Enter"
+          >
             {mode === 'folder' ? 'Create Folder' : 'Create File'}
           </button>
         </div>
@@ -469,13 +481,21 @@ export const RenameModal: React.FC<RenameModalProps> = ({ item, onSubmit, onClos
         </div>
 
         <div className="modal-footer dialog-footer">
-          <button type="button" className="ghost-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onClose}
+            data-tooltip="Cancel"
+            data-tooltip-shortcut="Esc"
+          >
             Cancel
           </button>
           <button
             type="submit"
             className="primary-btn"
             disabled={Boolean(invalidReason) || isUnchanged}
+            data-tooltip="Apply new name"
+            data-tooltip-shortcut="Enter"
           >
             Rename
           </button>
@@ -572,7 +592,14 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
       </div>
 
       <div className="modal-footer dialog-footer">
-        <button ref={cancelBtnRef} type="button" className="ghost-btn" onClick={onClose}>
+        <button
+          ref={cancelBtnRef}
+          type="button"
+          className="ghost-btn"
+          onClick={onClose}
+          data-tooltip="Cancel deletion"
+          data-tooltip-shortcut="Esc"
+        >
           Cancel
         </button>
         <button
@@ -667,8 +694,6 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             type="button"
             className="dialog-option-card is-danger-hover"
             onClick={() => onResolve('replace')}
-            data-tooltip="Overwrite destination items with incoming items"
-            data-tooltip-detail="Existing conflicting items will be replaced."
           >
             <GitMerge size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
@@ -682,13 +707,11 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             type="button"
             className="dialog-option-card is-recommended"
             onClick={() => onResolve('keepBoth')}
-            data-tooltip="Keep existing items and rename incoming items"
-            data-tooltip-detail='Saves incoming items with a " - Copy" suffix.'
           >
             <Copy size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
               <strong>Keep Both</strong>
-              <span>Preserve existing files and save incoming {count === 1 ? 'item' : 'items'} with a numbered suffix.</span>
+              <span>Preserve existing files and save incoming {count === 1 ? 'item' : 'items'} with a &quot; - Copy&quot; suffix.</span>
             </div>
           </button>
 
@@ -696,8 +719,6 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             type="button"
             className="dialog-option-card"
             onClick={() => onResolve('skip')}
-            data-tooltip="Skip conflicting items and keep destination unchanged"
-            data-tooltip-detail="Non-conflicting items will still be transferred."
           >
             <SkipForward size={16} aria-hidden="true" />
             <div className="dialog-option-copy">
@@ -709,7 +730,13 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
       </div>
 
       <div className="modal-footer dialog-footer">
-        <button type="button" className="ghost-btn" onClick={onCancel}>
+        <button
+          type="button"
+          className="ghost-btn"
+          onClick={onCancel}
+          data-tooltip="Cancel transfer"
+          data-tooltip-shortcut="Esc"
+        >
           Cancel
         </button>
       </div>

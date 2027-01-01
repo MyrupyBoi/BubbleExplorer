@@ -149,6 +149,13 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
   }, [item?.path, checksum]);
 
   useEffect(() => {
+    if (!item || !checksum || checksumLoading) return;
+    if (document.activeElement === document.body) {
+      closeBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [item, checksum, checksumLoading]);
+
+  useEffect(() => {
     if (!item) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
@@ -384,19 +391,17 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
           <div className="props-grid">
             <div className="props-label">Attributes</div>
             <div className="props-attributes">
-              <label
-                className="props-checkbox-label"
-                data-tooltip={
-                  item.kind === 'drive'
-                    ? 'Drive-level read-only toggle is not available'
-                    : 'Prevent accidental writes by toggling read-only permission'
-                }
-              >
+              <label className="props-checkbox-label">
                 <input
                   type="checkbox"
                   checked={isReadOnly}
                   disabled={loading || !properties || item.kind === 'drive'}
                   onChange={(event) => onToggleReadOnly(event.target.checked)}
+                  data-tooltip={
+                    item.kind === 'drive'
+                      ? 'Drive-level read-only toggle is not available'
+                      : 'Toggle read-only permission'
+                  }
                 />
                 <span>Read-only</span>
               </label>
@@ -415,10 +420,12 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
                     </span>
                   ) : checksum ? (
                     <div className="props-checksum-result">
-                      <code className="props-checksum-value">{checksum}</code>
+                      <code className="props-checksum-value" data-tooltip="SHA-256 integrity digest">
+                        {checksum}
+                      </code>
                       <button
                         type="button"
-                        className="ghost-btn props-inline-btn"
+                        className="ghost-btn props-inline-btn props-checksum-copy"
                         onClick={handleCopyHash}
                         data-tooltip={copiedHash ? 'Hash copied' : 'Copy SHA-256 hash'}
                       >
@@ -454,7 +461,13 @@ export const PropertiesModal: React.FC<PropertiesModalProps> = ({
             <ExternalLink size={14} />
             <span>Reveal in Explorer</span>
           </button>
-          <button type="button" className="primary-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={onClose}
+            data-tooltip="Close properties"
+            data-tooltip-shortcut="Esc"
+          >
             Close
           </button>
         </div>

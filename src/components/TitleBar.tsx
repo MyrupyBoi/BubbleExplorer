@@ -203,7 +203,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const [dragCrumbPath, setDragCrumbPath] = useState<string | null>(null);
 
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const breadcrumbStripRef = useRef<HTMLElement | null>(null);
   const wasEditingRef = useRef(false);
+
+  // Keep current folder crumb visible when path truncates at narrow viewports.
+  useEffect(() => {
+    const el = breadcrumbStripRef.current;
+    if (el) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [breadcrumbs, isEditingAddress]);
 
   // Sync draft path and auto-select on entering address edit mode.
   useEffect(() => {
@@ -475,6 +484,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     onCancelAddressEdit();
                   }
                 }}
+                {...tooltipProps(
+                  'Address bar',
+                  kAddress,
+                  'Type a path, %ENV_VAR%, or ~ and press Enter',
+                  'bottom'
+                )}
               />
               {addressError && (
                 <span
@@ -504,6 +519,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           ) : (
             <>
               <nav
+                ref={breadcrumbStripRef}
                 className="breadcrumb-strip"
                 aria-label="Current location"
                 onClick={(e) => {
@@ -643,15 +659,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {/* Filter & Deep Search */}
         <div className="filter-group">
-          <label
-            className={`filter-pill ${filterQuery ? 'has-value' : ''}`}
-            {...tooltipProps(
-              'Quick filter',
-              kFilter,
-              'Filter items in the current folder (supports * and ?)',
-              'bottom'
-            )}
-          >
+          <label className={`filter-pill ${filterQuery ? 'has-value' : ''}`}>
             <Search size={13} />
             <input
               ref={filterInputRef}
@@ -668,6 +676,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }
               }}
               aria-label="Filter items in current folder"
+              {...tooltipProps(
+                'Quick filter',
+                kFilter,
+                'Filter items in the current folder (supports * and ?)',
+                'bottom'
+              )}
             />
             {filterQuery && (
               <button

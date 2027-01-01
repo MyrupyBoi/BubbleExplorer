@@ -330,6 +330,9 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
             aria-label="Search query"
             autoComplete="off"
             spellCheck={false}
+            data-tooltip="Deep search query"
+            data-tooltip-detail="Matches filenames recursively; supports * and ? wildcards"
+            data-tooltip-placement="top"
           />
           {query && (
             <button

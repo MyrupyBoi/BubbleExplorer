@@ -110,6 +110,10 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
   const [dragKey, setDragKey] = useState<string | null>(null);
   const currentKey = normalizePathKey(currentPath);
   const canPinCurrent = currentPath !== THIS_PC_PATH && !isCurrentPinned;
+  const pinnedKeys = new Set(pinnedFolders.map((folder) => normalizePathKey(folder.path)));
+  const visibleRecentFolders = recentFolders.filter(
+    (folder) => !pinnedKeys.has(normalizePathKey(folder.path))
+  );
 
   const makeDropHandlers = (key: string, destPath: string, allowDrop: boolean) => ({
     onDragOver: (e: React.DragEvent) => {
@@ -288,11 +292,13 @@ export const QuickAccessRail: React.FC<QuickAccessRailProps> = ({
             <span className="qa-section-title">Recent</span>
           </div>
 
-          {recentFolders.length === 0 ? (
-            <div className="qa-empty-hint">No recent folders yet</div>
+          {visibleRecentFolders.length === 0 ? (
+            <div className="qa-empty-hint">
+              {recentFolders.length > 0 ? 'All recent folders are pinned' : 'No recent folders yet'}
+            </div>
           ) : (
             <ul className="qa-list">
-              {recentFolders.map((folder) => {
+              {visibleRecentFolders.map((folder) => {
                 const isActive = normalizePathKey(folder.path) === currentKey;
                 const key = `recent:${folder.path}`;
                 const isDropTarget = dragKey === key;

@@ -355,12 +355,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                   {entries.map((entry) => (
                     <tr key={entry.path}>
                       <td className="preview-archive-path" data-tooltip={entry.path}>
-                        {entry.isDirectory ? (
-                          <Folder size={13} aria-hidden="true" />
-                        ) : (
-                          <File size={13} aria-hidden="true" />
-                        )}
-                        <span>{entry.path}</span>
+                        <div className="preview-archive-path-inner">
+                          {entry.isDirectory ? (
+                            <Folder size={13} aria-hidden="true" />
+                          ) : (
+                            <File size={13} aria-hidden="true" />
+                          )}
+                          <span>{entry.path}</span>
+                        </div>
                       </td>
                       <td className="is-right">
                         {entry.isDirectory ? '—' : formatBytes(entry.sizeBytes)}

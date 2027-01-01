@@ -742,7 +742,9 @@ export const App: React.FC = () => {
   const handleOpenRecycleBin = useCallback(async () => {
     const res = await bubbleApi.openRecycleBin();
     if (!res.ok) {
-      showToast('error', res.error ?? 'Could not open Recycle Bin / Trash.');
+      showToast('error', res.error ?? 'Could not open Recycle Bin.');
+    } else {
+      showToast('info', 'Opened Recycle Bin.');
     }
   }, [showToast]);
 
@@ -921,17 +923,17 @@ export const App: React.FC = () => {
       const targets = targetsOverride ?? getEffectiveTargets();
       const paths = targets.filter((t) => t.kind !== 'drive').map((t) => t.path);
       if (paths.length === 0) {
-        showToast('info', 'Select a file or folder to move to Trash.');
+        showToast('info', 'Select a file or folder to move to Recycle Bin.');
         return;
       }
       const res = await bubbleApi.trashItems(paths);
       if (!res.ok) {
-        showToast('error', res.error ?? 'Could not move items to Trash.');
+        showToast('error', res.error ?? 'Could not move items to Recycle Bin.');
         return;
       }
       invalidateThumbsForPaths(paths);
       directory.clearSelection();
-      showToast('success', `Moved ${pluralize(paths.length, 'item')} to Trash`);
+      showToast('success', `Moved ${pluralize(paths.length, 'item')} to Recycle Bin`);
       void directory.refresh(null);
     },
     [directory, getEffectiveTargets, invalidateThumbsForPaths, showToast]
@@ -1394,11 +1396,11 @@ export const App: React.FC = () => {
         {
           type: 'item',
           id: 'trash',
-          label: 'Move to Trash',
+          label: 'Move to Recycle Bin',
           icon: <Trash2 size={14} />,
           shortcut: firstKey(kb.trashItems),
           disabled: isDrive,
-          disabledReason: isDrive ? 'Cannot trash a drive root' : undefined,
+          disabledReason: isDrive ? 'Cannot send a drive root to Recycle Bin' : undefined,
           onSelect: () => void handleTrash(targets),
         },
         {
@@ -1950,13 +1952,43 @@ export const App: React.FC = () => {
     Boolean(contextMenu) ||
     isEditingAddress;
 
-  // Layered Escape handling for Settings & top-level overlays that don't trap it internally
+  // Layered Escape handling for Settings & top-level overlays if focus slips to document.body
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (contextMenu) {
         e.preventDefault();
         setContextMenu(null);
+        return;
+      }
+      if (propertiesState) {
+        e.preventDefault();
+        setPropertiesState(null);
+        return;
+      }
+      if (createDialog) {
+        e.preventDefault();
+        setCreateDialog(null);
+        return;
+      }
+      if (renameTarget) {
+        e.preventDefault();
+        setRenameTarget(null);
+        return;
+      }
+      if (deleteConfirmItems) {
+        e.preventDefault();
+        setDeleteConfirmItems(null);
+        return;
+      }
+      if (conflictState) {
+        e.preventDefault();
+        setConflictState(null);
+        return;
+      }
+      if (searchOpen) {
+        e.preventDefault();
+        setSearchOpen(false);
         return;
       }
       if (settingsOpen) {
@@ -1972,7 +2004,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [contextMenu, isEditingAddress, settingsOpen]);
+  }, [
+    conflictState,
+    contextMenu,
+    createDialog,
+    deleteConfirmItems,
+    isEditingAddress,
+    propertiesState,
+    renameTarget,
+    searchOpen,
+    settingsOpen,
+  ]);
 
   useKeybinds({
     keybinds: settings.keybinds,
