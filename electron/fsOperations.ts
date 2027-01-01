@@ -2,9 +2,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   THIS_PC_PATH,
-  type ActionResult,
   type ConflictPolicy,
   type ConflictResolutions,
+  type ElevatedRequest,
+  type ElevatedResult,
   type FileConflictItem,
   type ReplacedItem,
   type TransferResult,
@@ -13,17 +14,22 @@ import {
   type UndoRecord,
   type UndoResult,
 } from '../shared/types';
+import { findLockers } from './jobs';
+import { callIsolatedHelper, hasHelper } from './nativeHelper';
 import { trashItem, trashPaths } from './platformShell';
 import { releaseBackup } from './replacedBackups';
 import {
   findConflicts,
   generateCopyName,
+  getErrorCode,
   isSameOrDescendant,
   lstatOrNull,
+  measure,
   moveToFreePath,
   pathKey,
   renamePatiently,
   runTransfer,
+  TransferCancelledError,
   type TransferContext,
   type TransferOperation,
 } from './transferEngine';
@@ -54,6 +60,43 @@ function hasControlChars(value: string): boolean {
     }
   }
   return false;
+}
+
+function isAccessDenied(err: unknown): boolean {
+  const code = getErrorCode(err);
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+/** For changes to a single item: says whether doing it as administrator could help. */
+function failedResult(err: unknown): TransferResult {
+  return {
+    ok: false,
+    error: getFriendlyOpError(err),
+    createdPaths: [],
+    ...(isAccessDenied(err) && hasHelper() ? { needsAdmin: true } : {}),
+  };
+}
+
+/** Lets Windows carry out one change after its administrator prompt. The app itself never elevates. */
+export async function runElevated(request: ElevatedRequest, hwnd = 0): Promise<ElevatedResult> {
+  try {
+    const paths = request.paths.map((item) => path.resolve(item));
+    if (paths.length === 0 || paths.some(isDriveRoot)) {
+      return { ok: false, error: 'Select a file or folder first.' };
+    }
+    if ('name' in request) {
+      const { ok, error } = validateEntryName(request.name);
+      if (!ok) return { ok: false, error: error ?? 'This name is not allowed.' };
+    }
+    const { cancelled } = await callIsolatedHelper<{ cancelled: boolean }>('fileOperation', {
+      ...request,
+      paths,
+      hwnd,
+    });
+    return cancelled ? { ok: false, cancelled, error: 'Cancelled.' } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: getFriendlyOpError(err) };
+  }
 }
 
 function getFriendlyOpError(err: unknown): string {
@@ -173,7 +216,7 @@ export async function createFolder(parentPath: string, name: string): Promise<Tr
       undoRecord: { kind: 'create', paths: [targetPath] },
     };
   } catch (err) {
-    return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
+    return failedResult(err);
   }
 }
 
@@ -210,7 +253,7 @@ export async function createFile(
         createdPaths: [],
       };
     }
-    return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
+    return failedResult(err);
   }
 }
 
@@ -235,7 +278,7 @@ export async function saveNewFile(
     } catch (err) {
       const taken = (err as NodeJS.ErrnoException).code === 'EEXIST';
       if (!taken || attempt >= 20) {
-        return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
+        return failedResult(err);
       }
       target = path.join(dir, await generateCopyName(dir, name));
     }
@@ -296,7 +339,7 @@ export async function renameItem(targetPath: string, newName: string): Promise<T
       undoRecord: { kind: 'rename', oldPath, newPath },
     };
   } catch (err) {
-    return { ok: false, error: getFriendlyOpError(err), createdPaths: [] };
+    return failedResult(err);
   }
 }
 
@@ -312,6 +355,28 @@ function dedupeResolvedPaths(sourcePaths: string[]): string[] {
     unique.push(resolved);
   }
   return unique;
+}
+
+/** Measures the sources for the progress bar, alongside the work so that nothing waits for it. */
+async function countWork(
+  operation: TransferOperation,
+  entries: Array<{ src: string; dest: string }>,
+  destRoot: string,
+  ctx: TransferContext,
+  signal: AbortSignal
+): Promise<void> {
+  if (!ctx.onTotals || entries.length === 0) return;
+  try {
+    // Within a volume a move is only a rename, however large the item is.
+    if (operation === 'move') {
+      const [from, to] = await Promise.all([fs.lstat(entries[0].src), fs.stat(destRoot)]);
+      if (from.dev === to.dev) return;
+    }
+    const { items, bytes } = await measure(entries.map((entry) => entry.src), signal);
+    if (!signal.aborted) ctx.onTotals(items, bytes);
+  } catch {
+    // Progress without a total is still useful.
+  }
 }
 
 /** Plans and runs a copy or move. With the `ask` policy, conflicts are returned and nothing changes. */
@@ -381,6 +446,8 @@ async function transferItems(
     };
   }
 
+  const stopCounting = new AbortController();
+  void countWork(operation, entries, resolvedDest, ctx, stopCounting.signal);
   const outcome = await runTransfer(
     operation,
     entries,
@@ -388,13 +455,34 @@ async function transferItems(
     conflictPolicy,
     resolutions,
     ctx
-  );
-  return {
+  ).finally(() => stopCounting.abort());
+
+  const result: TransferResult = {
     ok: !outcome.error && !outcome.cancelled,
     createdPaths: outcome.createdPaths,
     ...(outcome.error ? { error: getFriendlyOpError(outcome.error) } : {}),
-    ...(outcome.cancelled ? { error: 'Cancelled.' } : {}),
+    ...(outcome.cancelled ? { error: 'Cancelled.', cancelled: true } : {}),
+    ...(outcome.skippedCount > 0 ? { skippedCount: outcome.skippedCount } : {}),
     ...(outcome.undoRecord ? { undoRecord: outcome.undoRecord } : {}),
+  };
+  if (outcome.elevateFrom === undefined) return result;
+
+  const rest = entries.slice(outcome.elevateFrom);
+  const elevated = await runElevated({
+    operation,
+    paths: rest.map((entry) => entry.src),
+    destination: resolvedDest,
+    names: rest.map(({ src, dest }) =>
+      path.basename(src) === path.basename(dest) ? null : path.basename(dest)
+    ),
+  });
+  const arrived: string[] = [];
+  for (const { dest } of rest) if (await pathExists(dest)) arrived.push(dest);
+  return {
+    ...result,
+    ...elevated,
+    elevated: true,
+    createdPaths: [...new Set([...result.createdPaths, ...arrived])],
   };
 }
 
@@ -418,7 +506,10 @@ export function moveItems(
   return transferItems('move', sourcePaths, destDir, conflictPolicy, resolutions, ctx);
 }
 
-export async function duplicateItems(sourcePaths: string[]): Promise<TransferResult> {
+export async function duplicateItems(
+  sourcePaths: string[],
+  ctx: TransferContext = {}
+): Promise<TransferResult> {
   const sources = dedupeResolvedPaths(sourcePaths);
   if (sources.length === 0) {
     return { ok: true, createdPaths: [] };
@@ -434,11 +525,13 @@ export async function duplicateItems(sourcePaths: string[]): Promise<TransferRes
         ...(createdPaths.length > 0 ? { undoRecord: { kind: 'copy', createdPaths } } : {}),
       };
     }
-    const result = await copyItems([src], path.dirname(src), 'keepBoth');
+    const result = await copyItems([src], path.dirname(src), 'keepBoth', {}, ctx);
     if (!result.ok) {
+      createdPaths.push(...result.createdPaths);
       return {
         ok: false,
         error: result.error,
+        ...(result.cancelled ? { cancelled: true } : {}),
         createdPaths,
         ...(createdPaths.length > 0 ? { undoRecord: { kind: 'copy', createdPaths } } : {}),
       };
@@ -453,7 +546,10 @@ export async function duplicateItems(sourcePaths: string[]): Promise<TransferRes
   };
 }
 
-export async function trashItems(targetPaths: string[]): Promise<TrashResult> {
+export async function trashItems(
+  targetPaths: string[],
+  ctx: TransferContext = {}
+): Promise<TrashResult> {
   const targets = dedupeResolvedPaths(targetPaths);
   if (targets.length === 0) {
     return { ok: true };
@@ -462,18 +558,25 @@ export async function trashItems(targetPaths: string[]): Promise<TrashResult> {
   const errors: string[] = [];
   const items: TrashedItem[] = [];
   const notRecyclable: string[] = [];
+  let needsAdmin = false;
+  let cancelled = false;
   const roots = targets.filter(isDriveRoot);
   for (const root of roots) errors.push(`Cannot move drive root "${root}" to Trash.`);
   const allowed = targets.filter((target) => !roots.includes(target));
   try {
-    for (const outcome of await trashPaths(allowed)) {
+    for (const outcome of await trashPaths(allowed, { signal: ctx.signal })) {
       const { path: target, status } = outcome;
       if (status === 'trashed') {
         items.push({ originalPath: target, trashedPath: outcome.trashedPath ?? null });
       } else if (status === 'notRecyclable') {
         notRecyclable.push(target);
       } else if (status === 'failed') {
-        errors.push(`${path.basename(target)}: ${outcome.error ?? 'could not be deleted.'}`);
+        needsAdmin = needsAdmin || isAccessDenied(outcome);
+        const lockers = needsAdmin ? [] : await findLockers(target);
+        const reason = lockers.length > 0 ? `it is open in ${lockers.join(', ')}.` : outcome.error;
+        errors.push(`${path.basename(target)}: ${reason ?? 'could not be deleted.'}`);
+      } else {
+        cancelled = true;
       }
     }
   } catch (err) {
@@ -485,29 +588,76 @@ export async function trashItems(targetPaths: string[]): Promise<TrashResult> {
     ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
     ...(items.length > 0 ? { undoRecord: { kind: 'trash', items } } : {}),
     ...(notRecyclable.length > 0 ? { notRecyclable } : {}),
+    ...(needsAdmin && hasHelper() ? { needsAdmin } : {}),
+    ...(cancelled ? { cancelled } : {}),
   };
 }
 
-export async function deleteItemsPermanent(targetPaths: string[]): Promise<ActionResult> {
+/**
+ * Deletes a tree file by file, so that it can report progress and be stopped. Never follows links.
+ * Returns false if something in it was skipped.
+ */
+async function removeTree(target: string, ctx: TransferContext): Promise<boolean> {
+  for (;;) {
+    await ctx.checkpoint?.();
+    if (ctx.signal?.aborted) throw new TransferCancelledError();
+    try {
+      const stat = await fs.lstat(target);
+      if (stat.isDirectory()) {
+        let complete = true;
+        for (const name of await fs.readdir(target)) {
+          complete = (await removeTree(path.join(target, name), ctx)) && complete;
+        }
+        if (!complete) return false;
+      }
+      ctx.onItem?.(target);
+      // Also clears the read-only flag when Windows refuses because of it.
+      await fs.rm(target, { recursive: true, force: false });
+      return true;
+    } catch (error) {
+      if (error instanceof TransferCancelledError || error instanceof DeleteStopped) throw error;
+      const decision = (await ctx.onError?.({ path: target, error })) ?? 'abort';
+      if (decision === 'skip') return false;
+      if (decision !== 'retry') throw new DeleteStopped(getFriendlyOpError(error), { cause: error });
+    }
+  }
+}
+
+/** The reason was already shown or is being returned, so parent folders must not ask again. */
+class DeleteStopped extends Error {}
+
+export async function deleteItemsPermanent(
+  targetPaths: string[],
+  ctx: TransferContext = {}
+): Promise<TrashResult> {
   const targets = dedupeResolvedPaths(targetPaths);
   if (targets.length === 0) {
     return { ok: true };
   }
 
   const errors: string[] = [];
+  let needsAdmin = false;
   for (const target of targets) {
     if (isDriveRoot(target)) {
       errors.push(`Cannot permanently delete drive root "${target}".`);
       continue;
     }
     try {
-      await fs.rm(target, { recursive: true, force: false });
+      await removeTree(target, ctx);
     } catch (err) {
-      errors.push(`${path.basename(target)}: ${getFriendlyOpError(err)}`);
+      if (err instanceof TransferCancelledError) return { ok: false, error: 'Cancelled.', cancelled: true };
+      const cause = err instanceof DeleteStopped ? err.cause : err;
+      needsAdmin = needsAdmin || isAccessDenied(cause);
+      errors.push(`${path.basename(target)}: ${getFriendlyOpError(cause)}`);
     }
   }
 
-  return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true };
+  if (errors.length === 0) return { ok: true };
+  return {
+    ok: false,
+    error: errors.join('; '),
+    ...(needsAdmin && hasHelper() ? { needsAdmin } : {}),
+  };
 }
 
 const OCCUPIED = 'something else is now at its original location, so it was left where it is';
@@ -578,7 +728,10 @@ async function undoCreated(
   );
 }
 
-async function undoMove(record: Extract<UndoRecord, { kind: 'move' }>): Promise<UndoResult> {
+async function undoMove(
+  record: Extract<UndoRecord, { kind: 'move' }>,
+  ctx: TransferContext
+): Promise<UndoResult> {
   const errors: string[] = [];
   const left: typeof record.moves = [];
   for (const dir of record.removedDirs ?? []) {
@@ -597,7 +750,7 @@ async function undoMove(record: Extract<UndoRecord, { kind: 'move' }>): Promise<
         continue;
       }
       await fs.mkdir(path.dirname(move.fromPath), { recursive: true });
-      await moveToFreePath(move.toPath, move.fromPath);
+      await moveToFreePath(move.toPath, move.fromPath, ctx);
     } catch (err) {
       errors.push(`${name}: ${getFriendlyOpError(err)}`);
       left.unshift(move);
@@ -630,7 +783,7 @@ export async function forgetTrashedItem(trashedPath: string): Promise<void> {
   await fs.rm(infoPath, { force: true }).catch(() => {});
 }
 
-async function undoTrash(items: TrashedItem[]): Promise<UndoResult> {
+async function undoTrash(items: TrashedItem[], ctx: TransferContext): Promise<UndoResult> {
   const errors: string[] = [];
   const left: TrashedItem[] = [];
   const unknown = items.filter((item) => item.trashedPath === null);
@@ -650,7 +803,7 @@ async function undoTrash(items: TrashedItem[]): Promise<UndoResult> {
         left.push(item);
       } else {
         await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
-        await moveToFreePath(item.trashedPath, item.originalPath);
+        await moveToFreePath(item.trashedPath, item.originalPath, ctx);
         await forgetTrashedItem(item.trashedPath);
       }
     } catch (err) {
@@ -686,7 +839,10 @@ async function undoRename(record: Extract<UndoRecord, { kind: 'rename' }>): Prom
 }
 }
 
-export async function undoOperation(record: UndoRecord): Promise<UndoResult> {
+export async function undoOperation(
+  record: UndoRecord,
+  ctx: TransferContext = {}
+): Promise<UndoResult> {
   switch (record.kind) {
     case 'create':
       return undoCreated('create', record.paths, []);
@@ -695,9 +851,9 @@ export async function undoOperation(record: UndoRecord): Promise<UndoResult> {
     case 'rename':
       return undoRename(record);
     case 'move':
-      return undoMove(record);
+      return undoMove(record, ctx);
     case 'trash':
-      return undoTrash(record.items);
+      return undoTrash(record.items, ctx);
     case 'irreversible':
       return { ok: false, error: "A permanent delete can't be undone." };
     default:

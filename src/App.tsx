@@ -41,6 +41,7 @@ import {
   type ConflictPolicy,
   type ConflictResolutions,
   type DirectoryListing,
+  type ElevatedRequest,
   type FileConflictItem,
   type FilePreviewData,
   type FsItem,
@@ -69,11 +70,13 @@ import { QuickAccessRail } from './components/QuickAccessRail';
 import { BubbleOrbit } from './components/BubbleOrbit';
 import { DetailsView } from './components/DetailsView';
 import { GridView } from './components/GridView';
+import { JobsPanel } from './components/JobsPanel';
 import { PreviewPane } from './components/PreviewPane';
 import { ActionHud } from './components/ActionHud';
 import { StatusBar } from './components/StatusBar';
 import { ContextMenu, type ContextMenuEntry } from './components/ContextMenu';
 import {
+  AdminPromptModal,
   ConfirmDeleteModal,
   ConflictResolutionModal,
   CreateEntryModal,
@@ -903,11 +906,15 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         const count = res.createdPaths.length;
         const verb = operation === 'copy' ? 'Copy' : 'Move';
         pushUndo(`${verb} ${pluralize(Math.max(count, 1), 'item')}`, res.undoRecord);
+        if (res.elevated && res.ok) pushUndo(`${verb} as administrator`, { kind: 'irreversible' });
 
         if (!res.ok) {
-          showToast('error', res.error ?? `Failed to ${operation} items.`);
+          const stopped = operation === 'copy' ? 'Copying stopped.' : 'Moving stopped.';
+          const undoHint = res.undoRecord ? ' Ctrl+Z undoes what was finished.' : '';
+          if (res.cancelled) showToast('info', `${stopped}${undoHint}`);
+          else showToast('error', res.error ?? `Failed to ${operation} items.`);
           // Part of the batch may have gone through before the failure.
-          if (res.undoRecord) {
+          if (res.undoRecord || res.elevated) {
             invalidateThumbsForPaths(sourcePaths);
             void directory.refresh();
           }
@@ -917,7 +924,9 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         if (count > 0) {
           showToast(
             'success',
-            `${operation === 'copy' ? 'Copied' : 'Moved'} ${pluralize(count, 'item')}`
+            `${operation === 'copy' ? 'Copied' : 'Moved'} ${pluralize(count, 'item')}${
+              res.skippedCount ? `, skipped ${res.skippedCount}` : ''
+            }`
           );
         } else {
           showToast('info', 'No items changed.');
@@ -1035,6 +1044,27 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     [directory, getEffectiveTargets, pushUndo, showToast]
   );
 
+  const [adminPrompt, setAdminPrompt] = useState<{
+    action: string;
+    request: ElevatedRequest;
+    created?: string;
+  } | null>(null);
+
+  const handleConfirmAdmin = useCallback(async () => {
+    if (!adminPrompt) return;
+    const { action, request, created } = adminPrompt;
+    setAdminPrompt(null);
+    const res = await bubbleApi.runElevated(request);
+    if (res.cancelled) return;
+    if (!res.ok) {
+      showToast('error', res.error ?? 'Windows could not do this.');
+      return;
+    }
+    invalidateThumbsForPaths(request.paths);
+    pushUndo(`${action} (administrator)`, { kind: 'irreversible' });
+    void directory.refresh(created ?? null);
+  }, [adminPrompt, directory, invalidateThumbsForPaths, pushUndo, showToast]);
+
   const handleTrash = useCallback(
     async (targetsOverride?: FsItem[]) => {
       const targets = targetsOverride ?? getEffectiveTargets();
@@ -1051,6 +1081,22 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         setDeleteIsUnrecyclable(true);
         if (res.undoRecord) void directory.refresh(null);
         if (res.ok) return;
+      }
+      if (res.needsAdmin) {
+        const gone = new Set(
+          res.undoRecord?.kind === 'trash' ? res.undoRecord.items.map((i) => i.originalPath) : []
+        );
+        const left = paths.filter((p) => !gone.has(p));
+        setAdminPrompt({
+          action: `delete ${pluralize(left.length, 'item')}`,
+          request: { operation: 'delete', paths: left },
+        });
+        if (res.undoRecord) void directory.refresh(null);
+        return;
+      }
+      if (res.cancelled && res.ok) {
+        if (res.undoRecord) void directory.refresh(null);
+        return;
       }
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not move items to Recycle Bin.');
@@ -1091,6 +1137,14 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
         mode === 'folder'
           ? await bubbleApi.createFolder(directory.currentPath, name)
           : await bubbleApi.createFile(directory.currentPath, name, templateContent);
+      if (res.needsAdmin && mode === 'folder') {
+        setCreateDialog(null);
+        setAdminPrompt({
+          action: `create “${name}”`,
+          request: { operation: 'newFolder', paths: [directory.currentPath], name },
+        });
+        return;
+      }
       if (!res.ok) {
         showToast('error', res.error ?? `Could not create ${mode}.`);
         return;
@@ -1108,6 +1162,14 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
       if (!renameTarget) return;
       const oldPath = renameTarget.path;
       const res = await bubbleApi.renameItem(oldPath, newName);
+      if (res.needsAdmin) {
+        setRenameTarget(null);
+        setAdminPrompt({
+          action: `rename “${renameTarget.name}”`,
+          request: { operation: 'rename', paths: [oldPath], name: newName },
+        });
+        return;
+      }
       if (!res.ok) {
         showToast('error', res.error ?? 'Could not rename item.');
         return;
@@ -2228,6 +2290,7 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
     settingsOpen ||
     Boolean(createDialog) ||
     Boolean(renameTarget) ||
+    Boolean(adminPrompt) ||
     Boolean(deleteConfirmItems) ||
     Boolean(conflictState) ||
     Boolean(propertiesState) ||
@@ -2574,6 +2637,16 @@ export const App: React.FC<AppProps> = ({ launchTargets = [] }) => {
           item={renameTarget}
           onSubmit={(newName) => void handleRenameSubmit(newName)}
           onClose={() => setRenameTarget(null)}
+        />
+      )}
+
+      <JobsPanel />
+
+      {adminPrompt && (
+        <AdminPromptModal
+          action={adminPrompt.action}
+          onConfirm={() => void handleConfirmAdmin()}
+          onClose={() => setAdminPrompt(null)}
         />
       )}
 

@@ -8,6 +8,7 @@ import type {
   ReplacedItem,
   UndoRecord,
 } from '../shared/types';
+import { copyFileWithProgress, type CopyProgress } from './fileCopy';
 import { BackupBatch } from './replacedBackups';
 
 /**
@@ -19,12 +20,12 @@ import { BackupBatch } from './replacedBackups';
  */
 
 export type TransferOperation = 'copy' | 'move';
-export type ErrorDecision = 'retry' | 'skip' | 'abort';
+export type ErrorDecision = 'retry' | 'skip' | 'abort' | 'elevate';
 
-export interface TransferContext {
-  signal?: AbortSignal;
+export interface TransferContext extends CopyProgress {
   onItem?: (sourcePath: string) => void;
-  onBytes?: (delta: number) => void;
+  /** How much there is to do, once that is known. */
+  onTotals?: (items: number, bytes: number) => void;
   /** Decides what to do after an item fails. Without it the transfer stops at the first error. */
   onError?: (failure: { path: string; error: unknown }) => Promise<ErrorDecision>;
 }
@@ -36,6 +37,8 @@ export interface TransferOutcome {
   error?: unknown;
   cancelled: boolean;
   skippedCount: number;
+  /** Index of the entry from which Windows should continue as administrator. */
+  elevateFrom?: number;
 }
 
 export class TransferCancelledError extends Error {
@@ -218,18 +221,21 @@ class TransferRun {
   /** Transfers one source, applying the retry/skip decision when it fails. */
   async transfer(src: string, dest: string, recordCreated = true): Promise<EntryResult> {
     for (;;) {
+      await this.ctx.checkpoint?.();
       this.checkCancelled();
       try {
         return await this.transferOnce(src, dest, recordCreated);
       } catch (error) {
         if (error instanceof TransferCancelledError || error instanceof AbortedByError) throw error;
+        // Cancelling stops a copy in the middle, which looks like a failure.
+        this.checkCancelled();
         const decision = (await this.ctx.onError?.({ path: src, error })) ?? 'abort';
         if (decision === 'retry') continue;
         if (decision === 'skip') {
           this.skippedCount += 1;
           return { finalPath: dest, changed: false, complete: false };
         }
-        throw new AbortedByError(error);
+        throw new AbortedByError(error, decision === 'elevate');
       }
     }
   }
@@ -404,8 +410,7 @@ class TransferRun {
       if (srcStat.isSymbolicLink()) {
         await copySymlink(src, staged);
       } else {
-        await fs.copyFile(src, staged);
-        this.ctx.onBytes?.(srcStat.size);
+        await copyFileWithProgress(src, staged, srcStat.size, this.ctx);
         if (process.platform !== 'win32') {
           // Windows copies timestamps itself, and refuses to set them on read-only files.
           await fs.utimes(staged, srcStat.atime, srcStat.mtime).catch(() => {});
@@ -455,7 +460,10 @@ class TransferRun {
 
 /** Carries the original error out of nested folders without asking about it again at each level. */
 class AbortedByError extends Error {
-  constructor(readonly original: unknown) {
+  constructor(
+    readonly original: unknown,
+    readonly elevate: boolean
+  ) {
     super('Aborted.');
   }
 }
@@ -472,7 +480,8 @@ export async function runTransfer(
   const createdPaths: string[] = [];
   let error: unknown;
   let cancelled = false;
-  for (const entry of entries) {
+  let elevateFrom: number | undefined;
+  for (const [index, entry] of entries.entries()) {
     const recordsBefore = run.created.length + run.moves.length;
     try {
       const result = await run.transfer(entry.src, entry.dest);
@@ -480,6 +489,7 @@ export async function runTransfer(
     } catch (err) {
       if (run.created.length + run.moves.length > recordsBefore) createdPaths.push(entry.dest);
       if (err instanceof TransferCancelledError) cancelled = true;
+      else if (err instanceof AbortedByError && err.elevate) elevateFrom = index;
       else error = err instanceof AbortedByError ? err.original : err;
       break;
     }
@@ -490,11 +500,43 @@ export async function runTransfer(
     error,
     cancelled,
     skippedCount: run.skippedCount,
+    ...(elevateFrom === undefined ? {} : { elevateFrom }),
   };
 }
 
 /** Moves one item to a free path, across volumes if needed. Throws if it does not fully arrive. */
-export async function moveToFreePath(src: string, dest: string): Promise<void> {
-  const outcome = await runTransfer('move', [{ src, dest }], path.dirname(dest), 'ask');
+export async function moveToFreePath(
+  src: string,
+  dest: string,
+  ctx: TransferContext = {}
+): Promise<void> {
+  const outcome = await runTransfer('move', [{ src, dest }], path.dirname(dest), 'ask', {}, ctx);
+  if (outcome.cancelled) throw new TransferCancelledError();
   if (outcome.error) throw outcome.error;
+}
+
+/** Counts the files and bytes below `paths`. Stops quietly at what it can't read. */
+export async function measure(
+  paths: string[],
+  signal?: AbortSignal
+): Promise<{ items: number; bytes: number }> {
+  const total = { items: 0, bytes: 0 };
+  const pending = [...paths];
+  const visit = async (): Promise<void> => {
+    for (let next = pending.pop(); next !== undefined && !signal?.aborted; next = pending.pop()) {
+      const current = next;
+      const stat = await lstatOrNull(current).catch(() => null);
+      if (!stat) continue;
+      total.items += 1;
+      if (stat.isFile()) total.bytes += stat.size;
+      if (stat.isDirectory()) {
+        const names = await fs.readdir(current).catch(() => [] as string[]);
+        for (const name of names) pending.push(path.join(current, name));
+      }
+    }
+  };
+  while (pending.length > 0 && !signal?.aborted) {
+    await Promise.all(Array.from({ length: 8 }, visit));
+  }
+  return total;
 }

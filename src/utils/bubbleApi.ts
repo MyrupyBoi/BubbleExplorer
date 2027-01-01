@@ -1,6 +1,9 @@
 import type {
   AppSettings,
   BubbleApi,
+  ElevatedRequest,
+  JobAction,
+  JobStatus,
   ClipboardMode,
   ConflictPolicy,
   ConflictResolutions,
@@ -11,7 +14,7 @@ import type {
 } from '../../shared/types';
 
 /** Methods that push events instead of answering a request. They do nothing in a browser. */
-type EventMethod = 'onDirectoryChanged' | 'onOpenTargets' | 'onSettingsChanged';
+type EventMethod = 'onDirectoryChanged' | 'onJobsChanged' | 'onOpenTargets' | 'onSettingsChanged';
 type InvokeMethod = Exclude<keyof BubbleApi, EventMethod | 'getPathForFile'>;
 
 function getElectronApi(): BubbleApi | undefined {
@@ -36,7 +39,7 @@ function trimTrailingUndefined(args: unknown[]): unknown[] {
 }
 
 async function callDevApi<T>(
-  method: InvokeMethod,
+  method: InvokeMethod | 'listJobs',
   rawArgs: unknown[]
 ): Promise<T> {
   const args = trimTrailingUndefined(rawArgs);
@@ -79,7 +82,34 @@ function invoke<K extends InvokeMethod>(
     const fn = electronApi[method] as (...fnArgs: Parameters<BubbleApi[K]>) => ReturnType<BubbleApi[K]>;
     return fn(...args);
   }
-  return callDevApi(method, args) as ReturnType<BubbleApi[K]>;
+  const answer = callDevApi(method, args) as ReturnType<BubbleApi[K]>;
+  if (JOB_METHODS.has(method)) void pollDevJobs(answer as Promise<unknown>);
+  return answer;
+}
+
+/** The dev bridge can't push events, so it is asked about progress while something is running. */
+const JOB_METHODS: ReadonlySet<InvokeMethod> = new Set<InvokeMethod>([
+  'copyItems',
+  'moveItems',
+  'duplicateItems',
+  'deleteItemsPermanent',
+  'compressToZip',
+  'extractZip',
+]);
+const devJobListeners = new Set<(jobs: JobStatus[]) => void>();
+
+async function pollDevJobs(until: Promise<unknown>): Promise<void> {
+  let running = true;
+  const stop = (): void => {
+    running = false;
+  };
+  until.then(stop, stop);
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const jobs = running ? await callDevApi<JobStatus[]>('listJobs', []).catch(() => []) : [];
+    for (const listener of devJobListeners) listener(jobs);
+    if (!running) return;
+  }
 }
 
 function subscribe<K extends EventMethod>(
@@ -151,6 +181,13 @@ export const bubbleApi: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('onSettingsChanged', callback),
   getFileManagerStatus: () => invoke('getFileManagerStatus'),
   setFileManagerEnabled: (enabled: boolean) => invoke('setFileManagerEnabled', enabled),
+  onJobsChanged: (callback) => {
+    if (isElectronRenderer()) return subscribe('onJobsChanged', callback);
+    devJobListeners.add(callback);
+    return () => devJobListeners.delete(callback);
+  },
+  controlJob: (id: number, action: JobAction) => invoke('controlJob', id, action),
+  runElevated: (request: ElevatedRequest) => invoke('runElevated', request),
   createShortcuts: (targetPaths: string[]) => invoke('createShortcuts', targetPaths),
   runShellVerb: (paths: string[], verb: ShellVerb) => invoke('runShellVerb', paths, verb),
   showShellMenu: (paths: string[], isBackground?: boolean) => invoke('showShellMenu', paths, isBackground),

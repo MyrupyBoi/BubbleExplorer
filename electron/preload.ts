@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import type {
   AppSettings,
   BubbleApi,
+  ElevatedRequest,
+  JobAction,
   ClipboardMode,
   ConflictPolicy,
   ConflictResolutions,
@@ -78,6 +80,9 @@ const api: BubbleApi = {
   onSettingsChanged: (callback) => subscribe('settings:changed', callback),
   getFileManagerStatus: () => ipcRenderer.invoke('fileManager:status'),
   setFileManagerEnabled: (enabled: boolean) => ipcRenderer.invoke('fileManager:set', enabled),
+  onJobsChanged: (callback) => subscribe('jobs:changed', callback),
+  controlJob: (id: number, action: JobAction) => ipcRenderer.invoke('jobs:control', id, action),
+  runElevated: (request: ElevatedRequest) => ipcRenderer.invoke('fs:elevated', request),
   createShortcuts: (targetPaths: string[]) => ipcRenderer.invoke('fs:createShortcuts', targetPaths),
   runShellVerb: (paths: string[], verb: ShellVerb) => ipcRenderer.invoke('shell:verb', paths, verb),
   showShellMenu: (paths: string[], isBackground?: boolean) => ipcRenderer.invoke('shell:menu', paths, isBackground),

@@ -19,7 +19,13 @@ use windows::Win32::UI::HiDpi::{
 /// What a running command can use to report back.
 pub struct Context {
     id: Value,
-    cancelled: Arc<AtomicBool>,
+    flags: Arc<Flags>,
+}
+
+#[derive(Default)]
+struct Flags {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl Context {
@@ -28,7 +34,11 @@ impl Context {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.flags.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.flags.paused.load(Ordering::Relaxed)
     }
 
     /// Answers before the command has finished, for work that outlives the answer.
@@ -87,10 +97,10 @@ fn dispatch(cmd: &str, args: &Value, ctx: &Context) -> Result<Option<Value>, Fai
     Ok(Some(data))
 }
 
-fn handle(request: Value, cancelled: Arc<AtomicBool>) {
+fn handle(request: Value, flags: Arc<Flags>) {
     let id = request["id"].clone();
     let cmd = request["cmd"].as_str().unwrap_or_default().to_string();
-    let ctx = Context { id: id.clone(), cancelled };
+    let ctx = Context { id: id.clone(), flags };
     let result = catch_unwind(AssertUnwindSafe(|| dispatch(&cmd, &request["args"], &ctx)))
         .unwrap_or_else(|_| Err(Failure::new("The Windows helper failed unexpectedly.")));
     match result {
@@ -108,7 +118,7 @@ pub fn run() {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let running: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
+    let running: Arc<Mutex<HashMap<String, Arc<Flags>>>> = Arc::default();
     let mut threads = Vec::new();
 
     for line in std::io::stdin().lock().lines() {
@@ -121,14 +131,20 @@ pub fn run() {
             continue;
         };
         if !request["cancel"].is_null() {
-            if let Some(flag) = running.lock().unwrap().get(&request["cancel"].to_string()) {
-                flag.store(true, Ordering::Relaxed);
+            if let Some(flags) = running.lock().unwrap().get(&request["cancel"].to_string()) {
+                flags.cancelled.store(true, Ordering::Relaxed);
+            }
+            continue;
+        }
+        if !request["pause"].is_null() {
+            if let Some(flags) = running.lock().unwrap().get(&request["pause"].to_string()) {
+                flags.paused.store(request["paused"] == true, Ordering::Relaxed);
             }
             continue;
         }
         let key = request["id"].to_string();
-        let flag = Arc::new(AtomicBool::new(false));
-        running.lock().unwrap().insert(key.clone(), flag.clone());
+        let flags = Arc::new(Flags::default());
+        running.lock().unwrap().insert(key.clone(), flags.clone());
         let running = running.clone();
         threads.retain(|thread: &std::thread::JoinHandle<()>| !thread.is_finished());
         threads.push(std::thread::spawn(move || {
@@ -136,7 +152,7 @@ pub fn run() {
             let com = unsafe {
                 CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
             };
-            handle(request, flag);
+            handle(request, flags);
             running.lock().unwrap().remove(&key);
             if com.is_ok() {
                 unsafe { CoUninitialize() };

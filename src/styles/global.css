@@ -1647,6 +1647,120 @@ textarea:focus-visible {
   color: #ffe4e6;
 }
 
+.jobs-panel {
+  position: fixed;
+  bottom: 84px;
+  left: 18px;
+  width: min(380px, calc(100vw - 36px));
+  max-height: 50vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 590;
+}
+
+.job-card {
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(14px);
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.job-card.has-problem {
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.job-card-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.job-card-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.job-card p {
+  margin: 6px 0 0;
+}
+
+.job-card-detail {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-card-problem {
+  display: flex;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.job-card-problem svg {
+  flex: none;
+  margin-top: 2px;
+  color: #fbbf24;
+}
+
+.job-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.job-card-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  font-size: 12px;
+}
+
+.job-bar {
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(168, 85, 247, 0.18);
+}
+
+.job-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #a855f7, #c084fc);
+  transition: width 150ms linear;
+}
+
+.job-bar.is-paused span {
+  background: #fbbf24;
+}
+
+.job-bar.is-indeterminate span {
+  width: 35%;
+  animation: jobSlide 1.3s ease-in-out infinite alternate;
+}
+
+@keyframes jobSlide {
+  from {
+    transform: translateX(-20%);
+  }
+  to {
+    transform: translateX(205%);
+  }
+}
+
 @keyframes toastIn {
   from {
     opacity: 0;

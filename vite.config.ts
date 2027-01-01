@@ -4,6 +4,8 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type {
   ClipboardMode,
+  JobAction,
+  JobKind,
   AppSettings,
   ConflictPolicy,
   ConflictResolutions,
@@ -48,6 +50,7 @@ import {
   writeClipboardFiles,
 } from './electron/fileClipboard';
 import { getUserDataPath, writeClipboardText } from './electron/platformShell';
+import { describeItems, jobs, type Job } from './electron/jobs';
 import { createShortcuts } from './electron/shellService';
 import { disposeStaleBackups } from './electron/replacedBackups';
 import { searchDirectory } from './electron/searchService';
@@ -98,6 +101,9 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+const runJob = <T,>(kind: JobKind, label: string, work: (job: Job) => Promise<T>): Promise<T> =>
+  jobs.run({ kind, label }, work);
+
 const NEEDS_DESKTOP_APP = { ok: false, error: 'This needs the desktop app.' };
 
 function createBubbleDevApiPlugin(): Plugin {
@@ -141,22 +147,30 @@ function createBubbleDevApiPlugin(): Plugin {
       createFile(args[0] as string, args[1] as string, args[2] as string | undefined),
     renameItem: (args) => renameItem(args[0] as string, args[1] as string),
     copyItems: (args) =>
-      copyItems(
-        args[0] as string[],
-        args[1] as string,
-        args[2] as ConflictPolicy | undefined,
-        args[3] as ConflictResolutions | undefined
+      runJob('copy', `Copying ${describeItems(args[0] as string[])}`, (job) =>
+        copyItems(
+          args[0] as string[],
+          args[1] as string,
+          args[2] as ConflictPolicy | undefined,
+          args[3] as ConflictResolutions | undefined,
+          job
+        )
       ),
     moveItems: (args) =>
-      moveItems(
-        args[0] as string[],
-        args[1] as string,
-        args[2] as ConflictPolicy | undefined,
-        args[3] as ConflictResolutions | undefined
+      runJob('move', `Moving ${describeItems(args[0] as string[])}`, (job) =>
+        moveItems(
+          args[0] as string[],
+          args[1] as string,
+          args[2] as ConflictPolicy | undefined,
+          args[3] as ConflictResolutions | undefined,
+          job
+        )
       ),
-    duplicateItems: (args) => duplicateItems(args[0] as string[]),
+    duplicateItems: (args) =>
+      runJob('duplicate', 'Duplicating', (job) => duplicateItems(args[0] as string[], job)),
     trashItems: (args) => trashItems(args[0] as string[]),
-    deleteItemsPermanent: (args) => deleteItemsPermanent(args[0] as string[]),
+    deleteItemsPermanent: (args) =>
+      runJob('delete', 'Permanently deleting', (job) => deleteItemsPermanent(args[0] as string[], job)),
     undoOperation: (args) => undoOperation(args[0] as UndoRecord),
     compressToZip: (args) =>
       compressToZip(args[0] as string[], args[1] as string | undefined),
@@ -184,6 +198,9 @@ function createBubbleDevApiPlugin(): Plugin {
     watchDirectory: () => undefined,
     claimLaunchTargets: () => [],
     openNewWindow: () => undefined,
+    listJobs: () => jobs.list(),
+    controlJob: (args) => jobs.control(args[0] as number, args[1] as JobAction),
+    runElevated: () => NEEDS_DESKTOP_APP,
     createShortcuts: (args) => createShortcuts(args[0] as string[]),
     runShellVerb: () => NEEDS_DESKTOP_APP,
     showShellMenu: () => NEEDS_DESKTOP_APP,

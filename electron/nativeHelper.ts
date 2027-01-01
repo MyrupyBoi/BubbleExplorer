@@ -27,7 +27,18 @@ const ERRNO_BY_WIN32: Record<number, string> = {
   183: 'EEXIST',
   1223: 'ECANCELED',
   1235: 'ECANCELED',
+  // The shell's own codes for file operations.
+  0x80270002: 'EACCES',
+  0x80270021: 'EACCES',
+  0x80270022: 'EACCES',
+  0x80270027: 'EBUSY',
+  0x80270028: 'EBUSY',
+  0x80270032: 'ENOSPC',
 };
+
+export function errnoFor(win32: number | null | undefined): string | undefined {
+  return typeof win32 === 'number' ? ERRNO_BY_WIN32[win32 >>> 0] : undefined;
+}
 
 export class HelperError extends Error {
   readonly code: string | undefined;
@@ -39,13 +50,15 @@ export class HelperError extends Error {
   ) {
     super(message);
     this.name = 'HelperError';
-    this.code = win32 === undefined ? undefined : ERRNO_BY_WIN32[win32];
+    this.code = errnoFor(win32);
   }
 }
 
 export interface HelperCallOptions {
   signal?: AbortSignal;
   onEvent?: (event: Record<string, unknown>) => void;
+  /** Lets the command be paused. Only `copyFile` supports it. */
+  onPauseChange?: (listener: (paused: boolean) => void) => () => void;
   /** Gives up after this long. Leave it out for anything that waits for the user. */
   timeoutMs?: number;
 }
@@ -124,6 +137,7 @@ class HelperProcess {
         return;
       }
       const cancel = (): void => this.send({ cancel: id });
+      const stopPausing = options.onPauseChange?.((paused) => this.send({ pause: id, paused }));
       const timer = timeoutMs
         ? setTimeout(() => {
             cancel();
@@ -133,6 +147,7 @@ class HelperProcess {
       const settle = (finish: () => void): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
+        stopPausing?.();
         this.pending.delete(id);
         this.updateRefs();
         finish();

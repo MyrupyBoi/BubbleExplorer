@@ -493,6 +493,50 @@ export const RenameModal: React.FC<RenameModalProps> = ({ item, onSubmit, onClos
   );
 };
 
+export interface AdminPromptModalProps {
+  /** What needs permission, such as "rename “notes.txt”". */
+  action: string;
+  onConfirm: () => void;
+  onClose: () => void;
+}
+
+/** Comes before the Windows prompt, so that it never appears out of nowhere. */
+export const AdminPromptModal: React.FC<AdminPromptModalProps> = ({ action, onConfirm, onClose }) => {
+  const titleId = useId();
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  return (
+    <DialogShell
+      titleId={titleId}
+      className="dialog-compact dialog-admin"
+      onClose={onClose}
+      initialFocusRef={confirmRef}
+    >
+      <div className="modal-header">
+        <div className="dialog-title-row">
+          <span className="dialog-title-icon" aria-hidden="true">
+            <ShieldAlert size={19} />
+          </span>
+          <div>
+            <h2 id={titleId}>Administrator Permission Needed</h2>
+            <p className="modal-subtitle">
+              Windows protects this location. Continue to {action} as administrator? This can’t be undone with
+              Ctrl+Z.
+            </p>
+          </div>
+        </div>
+      </div>
+      <div className="modal-footer dialog-footer">
+        <button type="button" className="ghost-btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button ref={confirmRef} type="button" className="primary-btn" onClick={onConfirm}>
+          Continue
+        </button>
+      </div>
+    </DialogShell>
+  );
+};
+
 export interface ConfirmDeleteModalProps {
   items: FsItem[];
   /** The user asked for the Recycle Bin, but this drive has none. */

@@ -57,6 +57,8 @@ function launchAgain(...args) {
   });
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function until(check, what, timeout = 10_000) {
   const end = Date.now() + timeout;
   let last;
@@ -186,10 +188,53 @@ try {
       stage.dispatchEvent(new DragEvent('drop', { dataTransfer: web, bubbles: true, cancelable: true }));
     });
     await until(() => fs.existsSync(path.join(second, 'dropped file.txt')), 'the dropped file');
-    await until(() => fs.existsSync(path.join(second, 'web.txt')), 'the dropped contents');
-    assert.equal(fs.readFileSync(path.join(second, 'web.txt'), 'utf8'), 'from the web');
+    await until(() => fs.readFileSync(path.join(second, 'web.txt'), 'utf8') === 'from the web', 'the dropped contents');
     assert.ok(fs.existsSync(dropped), 'the original stays');
     fs.rmSync(elsewhere, { recursive: true });
+  });
+
+  await check('a large copy shows progress, pauses, and cancels without leftovers', async () => {
+    const [page] = app.windows();
+    const big = path.join(makeDir('big'), 'big.bin');
+    const target = makeDir('big target');
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, 3 * 1024 ** 3);
+    try {
+      const copying = page.evaluate(([from, to]) => window.bubbleApi.copyItems([from], to, 'ask'), [big, target]);
+      const card = page.locator('.job-card');
+      // Paused at once, so that a fast disk can't finish first.
+      await page.evaluate(() => new Promise((resolve) => {
+        const stop = window.bubbleApi.onJobsChanged(([job]) => {
+          if (!job) return;
+          stop();
+          resolve(window.bubbleApi.controlJob(job.id, 'pause'));
+        });
+      }));
+      await sleep(700);
+      await card.getByRole('button', { name: 'Resume' }).waitFor();
+      const paused = await card.locator('.job-card-detail').innerText();
+      assert.match(paused, /of 3\.0+ GB.*Paused/);
+      await sleep(400);
+      assert.equal(await card.locator('.job-card-detail').innerText(), paused, 'nothing moves while paused');
+
+      await app.evaluate(({ dialog, BrowserWindow }) => {
+        globalThis.asked = [];
+        dialog.showMessageBox = async (_win, options) => {
+          globalThis.asked.push(options.message);
+          return { response: 0 };
+        };
+        BrowserWindow.getAllWindows().find((win) => win.webContents.id === 1)?.close();
+      });
+      await until(() => app.evaluate(() => globalThis.asked.length === 1), 'the question before closing');
+      assert.equal(app.windows().length, 2, 'the window stays');
+
+      await card.getByRole('button', { name: 'Cancel' }).click();
+      assert.equal((await copying).cancelled, true);
+      await until(async () => (await card.count()) === 0, 'the panel to go away');
+      assert.deepEqual(fs.readdirSync(target), []);
+    } finally {
+      fs.rmSync(big, { force: true });
+    }
   });
   await app.close();
 
@@ -227,7 +272,8 @@ try {
     console.error('window:', await page.locator('body').innerText().catch((e) => e.message));
   }
   process.exitCode = 1;
-  await app?.close().catch(() => {});
+  // Closing normally could stop at a question, so end the process this script started.
+  app?.process().kill('SIGKILL');
 } finally {
   for (let i = 0; i < 20; i += 1) {
     try {

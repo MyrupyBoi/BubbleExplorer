@@ -241,11 +241,14 @@ pub fn with_windows_ui(args: &Value) -> Outcome {
             "copy" | "move" => Some(shell_item(text(args, "destination")?)?),
             _ => None,
         };
-        for path in &paths {
+        for (index, path) in paths.iter().enumerate() {
             let item = shell_item(path)?;
+            // A new name for this item, when it may not keep its own.
+            let renamed = args["names"][index].as_str().map(wide);
+            let name = renamed.as_ref().map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr()));
             match (kind, &destination) {
-                ("copy", Some(folder)) => operation.CopyItem(&item, folder, PCWSTR::null(), None)?,
-                ("move", Some(folder)) => operation.MoveItem(&item, folder, PCWSTR::null(), None)?,
+                ("copy", Some(folder)) => operation.CopyItem(&item, folder, name, None)?,
+                ("move", Some(folder)) => operation.MoveItem(&item, folder, name, None)?,
                 ("rename", _) => operation.RenameItem(&item, &wide(text(args, "name")?), None)?,
                 ("delete", _) => operation.DeleteItem(&item, None)?,
                 ("newFolder", _) => operation.NewItem(

@@ -5,7 +5,6 @@ import {
   dialog,
   ipcMain,
   nativeImage,
-  session,
   type IpcMainInvokeEvent,
   type NativeImage,
   type WebContents,
@@ -16,6 +15,10 @@ import {
   type ClipboardMode,
   type ConflictPolicy,
   type ConflictResolutions,
+  type ElevatedRequest,
+  type JobAction,
+  type JobKind,
+  type JobStatus,
   type LaunchTarget,
   type ListDirectoryOptions,
   type SearchQueryOptions,
@@ -29,6 +32,7 @@ import {
   readClipboardFiles,
   writeClipboardFiles,
 } from './fileClipboard';
+import { describeItems, jobs, type Job } from './jobs';
 import { FileManagerService, hasBackup } from './fileManagerService';
 import {
   copyItems,
@@ -38,6 +42,7 @@ import {
   duplicateItems,
   moveItems,
   renameItem,
+  runElevated,
   saveNewFile,
   trashItems,
   undoOperation,
@@ -82,6 +87,8 @@ interface ExplorerWindow {
 
 const APP_ID = 'com.myrupyboi.bubbleexplorer';
 /** Every open window, keyed by its `webContents.id`. */
+/** Windows that were told about a job and must hear when it ends. */
+const showingJobs = new Set<number>();
 const windows = new Map<number, ExplorerWindow>();
 let lastFocusedId: number | null = null;
 let currentSettings: AppSettings = createDefaultSettings();
@@ -205,7 +212,18 @@ function createWindow(targets: LaunchTarget[] = []): ExplorerWindow {
   win.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) entry.launches.reset();
   });
+  let isAsking = false;
+  win.on('close', (event) => {
+    if (jobs.list(id).length === 0) return;
+    event.preventDefault();
+    if (isAsking) return;
+    isAsking = true;
+    void confirmStoppingJobs(win, id).finally(() => {
+      isAsking = false;
+    });
+  });
   win.on('closed', () => {
+    showingJobs.delete(id);
     entry.watcher.dispose();
     windows.delete(id);
     if (lastFocusedId === id) lastFocusedId = [...windows.keys()].pop() ?? null;
@@ -273,6 +291,53 @@ async function chooseFirstIde(): Promise<void> {
   if (!selected?.detected && first) {
     applySettings({ ...currentSettings, selectedIdeId: first.id });
   }
+}
+
+function runJob<T>(
+  event: IpcMainInvokeEvent,
+  kind: JobKind,
+  label: string,
+  work: (job: Job) => Promise<T>
+): Promise<T> {
+  return jobs.run({ kind, label, owner: event.sender.id }, work);
+}
+
+function publishJobs(): void {
+  for (const [id, { win }] of windows) {
+    const list = jobs.list(id);
+    if (!win.isDestroyed() && (list.length > 0 || showingJobs.has(id))) {
+      win.webContents.send('jobs:changed', list);
+      win.setProgressBar(taskbarProgress(list));
+    }
+    if (list.length > 0) showingJobs.add(id);
+    else showingJobs.delete(id);
+  }
+}
+
+/** -1 hides the taskbar progress, and 2 shows it without an amount. */
+function taskbarProgress(list: JobStatus[]): number {
+  if (list.length === 0) return -1;
+  const total = list.reduce((sum, job) => sum + (job.bytesTotal ?? Infinity), 0);
+  if (!Number.isFinite(total) || total === 0) return 2;
+  return Math.min(1, list.reduce((sum, job) => sum + job.bytesDone, 0) / total);
+}
+
+/** Closing a window stops its jobs, so that needs a yes. */
+async function confirmStoppingJobs(win: BrowserWindow, id: number): Promise<void> {
+  const [first, ...others] = jobs.list(id);
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    title: 'BubbleExplorer',
+    message: others.length > 0 ? `${others.length + 1} operations are still running` : `${first.label}: still running`,
+    detail: 'Closing now stops this. Files that are already finished stay as they are, and nothing is left half-written.',
+    buttons: ['Keep Working', 'Stop and Close'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (response !== 1 && jobs.list(id).length > 0) return;
+  await jobs.cancelAll(id);
+  if (!win.isDestroyed()) win.destroy();
 }
 
 function registerIpcHandlers(): void {
@@ -381,6 +446,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('fs:createShortcuts', (_event, targetPaths: string[]) => createShortcuts(targetPaths));
 
+  ipcMain.handle('fs:elevated', (event, request: ElevatedRequest) =>
+    runElevated(request, hwndOf(windowFor(event)))
+  );
+
+  ipcMain.handle('jobs:control', (event, id: number, action: JobAction) =>
+    jobs.control(id, action, event.sender.id)
+  );
+
   ipcMain.handle('app:claimLaunchTargets', (event) => windowFor(event)?.launches.claim() ?? []);
 
   ipcMain.handle('fs:resolvePath', (_event, rawInput: string) => resolvePathInput(rawInput));
@@ -404,34 +477,46 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'fs:copy',
     (
-      _event,
+      event,
       sourcePaths: string[],
       destDir: string,
       conflictPolicy?: ConflictPolicy,
       resolutions?: ConflictResolutions
-    ) => copyItems(sourcePaths, destDir, conflictPolicy, resolutions)
+    ) =>
+      runJob(event, 'copy', `Copying ${describeItems(sourcePaths)} to ${describeItems([destDir])}`, (job) =>
+        copyItems(sourcePaths, destDir, conflictPolicy, resolutions, job)
+      )
   );
 
   ipcMain.handle(
     'fs:move',
     (
-      _event,
+      event,
       sourcePaths: string[],
       destDir: string,
       conflictPolicy?: ConflictPolicy,
       resolutions?: ConflictResolutions
-    ) => moveItems(sourcePaths, destDir, conflictPolicy, resolutions)
+    ) =>
+      runJob(event, 'move', `Moving ${describeItems(sourcePaths)} to ${describeItems([destDir])}`, (job) =>
+        moveItems(sourcePaths, destDir, conflictPolicy, resolutions, job)
+      )
   );
 
-  ipcMain.handle('fs:duplicate', (_event, sourcePaths: string[]) => duplicateItems(sourcePaths));
-
-  ipcMain.handle('fs:trash', (_event, targetPaths: string[]) => trashItems(targetPaths));
-
-  ipcMain.handle('fs:deletePermanent', (_event, targetPaths: string[]) =>
-    deleteItemsPermanent(targetPaths)
+  ipcMain.handle('fs:duplicate', (event, sourcePaths: string[]) =>
+    runJob(event, 'duplicate', `Duplicating ${describeItems(sourcePaths)}`, (job) => duplicateItems(sourcePaths, job))
   );
 
-  ipcMain.handle('fs:undo', (_event, record: UndoRecord) => undoOperation(record));
+  ipcMain.handle('fs:trash', (event, targetPaths: string[]) =>
+    runJob(event, 'trash', `Deleting ${describeItems(targetPaths)}`, (job) => trashItems(targetPaths, job))
+  );
+
+  ipcMain.handle('fs:deletePermanent', (event, targetPaths: string[]) =>
+    runJob(event, 'delete', `Permanently deleting ${describeItems(targetPaths)}`, (job) => deleteItemsPermanent(targetPaths, job))
+  );
+
+  ipcMain.handle('fs:undo', (event, record: UndoRecord) =>
+    runJob(event, 'undo', 'Undoing', (job) => undoOperation(record, job))
+  );
 
   ipcMain.handle('fs:compressZip', (_event, sourcePaths: string[], destZipPath?: string) =>
     compressToZip(sourcePaths, destZipPath)
@@ -483,11 +568,10 @@ function registerIpcHandlers(): void {
 async function start(): Promise<void> {
   app.setAppUserModelId(APP_ID);
   await app.whenReady();
-  // Otherwise Chromium downloads spell-check dictionaries.
-  session.defaultSession.setSpellCheckerEnabled(false);
   const loaded = loadSettings(getSettingsPath());
   currentSettings = loaded.settings;
   registerIpcHandlers();
+  jobs.subscribe(publishJobs);
 
   const paths = parseLaunchPaths(process.argv, process.cwd(), app.isPackaged);
   const targets = await Promise.all(paths.map(resolveLaunchTarget));
@@ -507,6 +591,8 @@ app.on('window-all-closed', () => {
 });
 
 pinUserDataFolder();
+// Chromium would otherwise look for updates to parts that this app doesn't use.
+app.commandLine.appendSwitch('disable-component-update');
 
 // Chromium adds to and reorders the argv it forwards, so the original goes along separately.
 const launchInfo = { argv: process.argv, cwd: process.cwd() };

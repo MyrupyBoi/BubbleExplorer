@@ -247,14 +247,65 @@ export interface UndoResult extends ActionResult {
 }
 
 export interface TrashResult extends ActionResult {
+  needsAdmin?: boolean;
+  cancelled?: boolean;
   /** Items left alone because their drive has no Recycle Bin. Ask before erasing them. */
   notRecyclable?: string[];
   undoRecord?: UndoRecord;
 }
 
+export type JobKind = 'copy' | 'move' | 'duplicate' | 'trash' | 'delete' | 'undo' | 'compress' | 'extract';
+
+/** `elevate` continues with the Windows administrator prompt. */
+export type JobAction = 'pause' | 'resume' | 'cancel' | 'retry' | 'skip' | 'skipAll' | 'elevate';
+
+export interface JobProblem {
+  path: string;
+  message: string;
+  /** Programs that have the file open. */
+  lockers: string[];
+  canElevate: boolean;
+}
+
+export interface JobStatus {
+  id: number;
+  kind: JobKind;
+  label: string;
+  /** `waiting` means that `problem` needs an answer. */
+  state: 'queued' | 'running' | 'paused' | 'waiting';
+  startedAt: number;
+  itemsDone: number;
+  itemsTotal?: number;
+  bytesDone: number;
+  /** Missing while the size is still being counted, or when it can't be known. */
+  bytesTotal?: number;
+  bytesPerSecond: number;
+  secondsLeft?: number;
+  currentPath?: string;
+  problem?: JobProblem;
+}
+
+/** One change that Windows carries out after its administrator prompt. */
+export type ElevatedRequest =
+  | { operation: 'copy' | 'move'; paths: string[]; destination: string; names?: Array<string | null> }
+  | { operation: 'rename'; paths: [string]; name: string }
+  | { operation: 'newFolder'; paths: [string]; name: string }
+  | { operation: 'delete'; paths: string[] };
+
+export interface ElevatedResult extends ActionResult {
+  cancelled?: boolean;
+}
+
 export interface TransferResult {
   ok: boolean;
   error?: string;
+  /** The user stopped it. What was finished until then is in `undoRecord`. */
+  cancelled?: boolean;
+  skippedCount?: number;
+  /** Windows denied access, so `runElevated` may help. */
+  needsAdmin?: boolean;
+  /** Part of it was done by Windows as administrator, which this app can't undo. */
+  elevated?: boolean;
   createdPaths: string[];
   conflicts?: FileConflictItem[];
   undoRecord?: UndoRecord;
@@ -380,6 +431,10 @@ export interface BubbleApi {
   getFileManagerStatus: () => Promise<FileManagerStatus>;
   /** Makes BubbleExplorer the default for folders, drives and Win+E, or restores Windows. */
   setFileManagerEnabled: (enabled: boolean) => Promise<ActionResult>;
+  /** The long operations of this window, whenever something about them changes. */
+  onJobsChanged: (callback: (jobs: JobStatus[]) => void) => () => void;
+  controlJob: (id: number, action: JobAction) => Promise<void>;
+  runElevated: (request: ElevatedRequest) => Promise<ElevatedResult>;
   createShortcuts: (targetPaths: string[]) => Promise<TransferResult>;
   runShellVerb: (paths: string[], verb: ShellVerb) => Promise<ActionResult>;
   showShellMenu: (paths: string[], isBackground?: boolean) => Promise<ShellMenuResult>;

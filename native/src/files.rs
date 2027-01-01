@@ -138,6 +138,9 @@ unsafe extern "system" fn on_copy_progress(
     data: *const c_void,
 ) -> COPYPROGRESSROUTINE_PROGRESS {
     let state = &mut *(data as *mut CopyState);
+    while state.ctx.is_paused() && !state.ctx.is_cancelled() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     if state.ctx.is_cancelled() {
         return PROGRESS_CANCEL;
     }

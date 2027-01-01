@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { callIsolatedHelper, hasHelper, type HelperCallOptions } from './nativeHelper';
+import { callIsolatedHelper, errnoFor, hasHelper, type HelperCallOptions } from './nativeHelper';
 
 export type KnownPathName =
   | 'home'
@@ -304,6 +304,8 @@ export interface TrashOutcome {
   /** Where the item is now. Missing when the OS does not say. */
   trashedPath?: string | null;
   error?: string;
+  /** Like the `code` of a Node error. */
+  code?: string;
 }
 
 /**
@@ -317,7 +319,9 @@ export async function trashPaths(
 ): Promise<TrashOutcome[]> {
   const resolved = targetPaths.map((target) => path.resolve(target));
   if (hasHelper()) {
-    return callIsolatedHelper<TrashOutcome[]>('trash', { paths: resolved }, options);
+    type Row = Omit<TrashOutcome, 'code'> & { code?: number | null };
+    const rows = await callIsolatedHelper<Row[]>('trash', { paths: resolved }, options);
+    return rows.map(({ code, ...row }) => ({ ...row, code: errnoFor(code) }));
   }
   const outcomes: TrashOutcome[] = [];
   for (const target of resolved) {
@@ -332,6 +336,7 @@ export async function trashPaths(
         path: target,
         status: 'failed',
         error: err instanceof Error ? err.message : String(err),
+        code: (err as NodeJS.ErrnoException | undefined)?.code,
       });
     }
   }
