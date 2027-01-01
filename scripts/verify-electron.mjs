@@ -1,0 +1,187 @@
+// End-to-end checks that need the real Electron app: launch paths, single instance, windows.
+//   npm run build && node scripts/verify-electron.mjs [path to a packaged executable]
+// Everything runs in a temporary folder with its own settings.
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const packagedExe = process.argv[2] ? path.resolve(process.argv[2]) : null;
+const exe = packagedExe ?? createRequire(import.meta.url)('electron');
+const baseArgs = [
+  ...(packagedExe ? [] : [root]),
+  ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+];
+const onWindows = process.platform === 'win32';
+
+const sandbox = fs.realpathSync.native(
+  fs.mkdtempSync(path.join(os.tmpdir(), 'bubble electron ü-'))
+);
+const userData = path.join(sandbox, 'user-data');
+const env = { ...process.env, BUBBLEEXPLORER_USER_DATA: userData };
+delete env.VITE_DEV_SERVER_URL;
+delete env.ELECTRON_RUN_AS_NODE;
+
+const makeDir = (...parts) => {
+  const dir = path.join(sandbox, ...parts);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const first = makeDir("first & 100% (it's)");
+fs.writeFileSync(path.join(first, 'aaa.txt'), 'a');
+fs.writeFileSync(path.join(first, 'focus me.txt'), 'b');
+const second = makeDir('second 日本語');
+const many = ['m1', 'm2', 'm3', 'm4'].map((n) => makeDir('many', n));
+
+const start = (args) =>
+  electron.launch({ executablePath: exe, args: [...baseArgs, ...args], env, timeout: 45_000 });
+
+/** Starts another process the way Windows would, and waits for it to hand over and exit. */
+function launchAgain(...args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, [...baseArgs, ...args], { env, stdio: 'ignore', windowsVerbatimArguments: false });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`A second instance did not exit: ${args}`));
+    }, 20_000);
+    child.once('error', reject);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function until(check, what, timeout = 10_000) {
+  const end = Date.now() + timeout;
+  let last;
+  while (Date.now() < end) {
+    try {
+      last = await check();
+      if (last) return last;
+    } catch (err) {
+      last = err;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${what}. Last: ${last}`);
+}
+
+const tabTitles = (page) => page.locator('.tab-title').allTextContents();
+const activeTab = (page) => page.locator('[role="tab"][aria-selected="true"]').first().innerText();
+
+const results = [];
+async function check(name, run) {
+  const began = Date.now();
+  await run();
+  results.push(name);
+  console.log(`PASS  ${name} (${Date.now() - began} ms)`);
+}
+
+let app;
+try {
+  await check('a normal launch starts at This PC', async () => {
+    app = await start([]);
+    const page = await app.firstWindow();
+    await until(async () => (await tabTitles(page)).join() === 'This PC', 'the This PC tab');
+  });
+
+  await check('a folder opened while running gets its own tab and is focused', async () => {
+    const page = await app.firstWindow();
+    await launchAgain(first);
+    await until(async () => (await tabTitles(page)).join('|') === `This PC|${path.basename(first)}`, 'the new tab');
+    assert.match(await activeTab(page), /first & 100%/);
+    await until(() => page.getByText('focus me.txt').count(), 'the folder contents');
+  });
+
+  await check('a file opens its parent folder with the file focused', async () => {
+    const page = await app.firstWindow();
+    await launchAgain(path.join(first, 'focus me.txt'));
+    await until(async () => (await tabTitles(page)).length === 3, 'a third tab');
+    await until(
+      async () => (await page.locator('.orbit-bubble.is-focused').innerText()).includes('focus me'),
+      'the focused file'
+    );
+  });
+
+  await check('several folders opened at once each get a tab', async () => {
+    const page = await app.firstWindow();
+    const before = (await tabTitles(page)).length;
+    await Promise.all(many.map((dir) => launchAgain(dir)));
+    await until(async () => (await tabTitles(page)).length === before + many.length, 'one tab per folder');
+    const titles = await tabTitles(page);
+    for (const dir of many) assert.ok(titles.includes(path.basename(dir)), `${dir} has a tab`);
+  });
+
+  await check('a missing folder explains itself', async () => {
+    const page = await app.firstWindow();
+    await launchAgain(path.join(sandbox, 'not here'));
+    await until(() => page.getByText('no longer exists').count(), 'the error message');
+  });
+
+  await check('New Window opens a second window in the same process', async () => {
+    const page = await app.firstWindow();
+    await page.evaluate((dir) => window.bubbleApi.openNewWindow(dir), second);
+    await until(() => app.windows().length === 2, 'a second window');
+    const other = app.windows()[1];
+    await until(async () => (await tabTitles(other)).join() === path.basename(second), 'its tab');
+
+    // Settings saved in one window reach the other.
+    await page.evaluate(async () => {
+      const settings = await window.bubbleApi.getSettings();
+      await window.bubbleApi.saveSettings({ ...settings, showStatusBar: false });
+    });
+    await until(async () => (await other.locator('.status-bar').count()) === 0, 'synced settings');
+  });
+  await app.close();
+
+  await check('a cold launch with a folder opens only that folder', async () => {
+    app = await start([second]);
+    const page = await app.firstWindow();
+    await until(async () => (await tabTitles(page)).join() === path.basename(second), 'the folder tab');
+    await app.close();
+  });
+
+  await check('folders opened during a cold launch are not lost', async () => {
+    const launching = start([many[0]]);
+    await new Promise((r) => setTimeout(r, 400));
+    const extra = Promise.all([launchAgain(many[1]), launchAgain(many[2])]);
+    app = await launching;
+    await extra;
+    const page = await app.firstWindow();
+    await until(async () => (await tabTitles(page)).length === 3, 'three tabs');
+    await app.close();
+  });
+
+  if (onWindows) {
+    await check('a drive root with an escaped quote opens the drive', async () => {
+      // This is exactly what `"app.exe" "%1"` produces for C:\.
+      app = await start(['C:"']);
+      const page = await app.firstWindow();
+      await until(async () => (await tabTitles(page)).join() === 'C:', 'the C: tab');
+      await app.close();
+    });
+  }
+  console.log(`PASS: ${results.length} Electron checks`);
+} catch (err) {
+  console.error('FAIL:', err);
+  for (const page of app?.windows() ?? []) {
+    console.error('window:', await page.locator('body').innerText().catch((e) => e.message));
+  }
+  process.exitCode = 1;
+  await app?.close().catch(() => {});
+} finally {
+  for (let i = 0; i < 20; i += 1) {
+    try {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
