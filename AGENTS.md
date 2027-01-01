@@ -357,3 +357,4 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 12. **Places that aren't folders**: use `isVirtualPath()` (This PC, Network, `\\server`) before creating, pasting or dropping. `\\server` is not a folder for `fs`.
 13. **Ejectable drives**: an open `fs.watch` keeps Windows from ejecting a drive, so `DirectoryWatcher` polls there. Don't keep other handles or working folders on them.
 14. **"Show in folder"**: `native/src/shell_window.rs` registers a stand-in for a File Explorer window. `RegisterPending` must come before `Register`, or the calling program hangs for 20 seconds.
+15. **Refreshing never cancels opening a folder**: inside `useDirectory.ts`, list the current folder again through `reload()`, not `loadPath(currentPathRef.current)`. While another folder is opening, `reload()` lists that one instead.
