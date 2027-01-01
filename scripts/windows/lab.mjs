@@ -61,7 +61,7 @@ execFileSync('reg', ['add', `${shell}\\Lab\\command`, '/ve', '/d', command, '/f'
 const form = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', 'Add-Type -A System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Show(); [Console]::WriteLine($f.Handle.ToInt64()); [Windows.Forms.Application]::Run($f)']);
 const hwnd = await new Promise((r) => form.stdout.once('data', (d) => r(Number(String(d).trim()))));
 console.log('RESULT window', hwnd, root);
-await round('verb', [{ wait: 1000 }, { wait: 3000 }, { wait: 3000, pending: true }, { wait: 3000, again: true }, { wait: 3000, again: true, pending: true, foreign: true }]);
+for (const [i, run] of [{}, { pending: true }, { again: true }, { again: true, foreign: true, wait: 2500 }].entries()) await round(`verb${i}x`, [run]);
 form.kill();
 execFileSync('reg', ['delete', `${shell}\\open`, '/f']);
 execFileSync('reg', ['delete', shell, '/f']);
