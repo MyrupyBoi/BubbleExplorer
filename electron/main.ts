@@ -258,7 +258,7 @@ function answerShowInFolder(entry: ExplorerWindow, targets: LaunchTarget[]): voi
   const hwnd = hwndOf(entry);
   for (const target of targets) {
     if (target.path === THIS_PC_PATH || target.focusPath) continue;
-    const request = { path: target.path, hwnd, timeoutMs: 3000 };
+    const request = { path: target.path, hwnd, timeoutMs: 10_000 };
     callIsolatedHelper<{ items: string[] }>('shellWindow', request)
       .then(({ items }) => {
         if (items.length === 0 || entry.win.isDestroyed()) return;
