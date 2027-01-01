@@ -45,20 +45,27 @@ console.log('RESULT show with real window', await show(path.join(real, 'y.txt'))
 
 const key = 'HKCU\\Software\\Classes\\Directory\\shell\\open\\command';
 execFileSync('reg', ['add', key, '/ve', '/d', 'cmd.exe /c exit', '/f']);
-const runs = [];
-for (const cls of [0, 1])
-  for (const long of [true, false])
-    for (const children of [true, false]) runs.push({ class: cls, long, children });
+const runs = [
+  { control: true },
+  { timeoutMs: 3000 },
+  { timeoutMs: 3000, wait: 2500 },
+  { timeoutMs: 15000, wait: 2500 },
+  { timeoutMs: 15000, name: 'a & 100% ü 日本' },
+  { timeoutMs: 15000, hwnd: true },
+  { timeoutMs: 15000, pending: false },
+  { timeoutMs: 15000, wait: 8000 },
+];
 await Promise.all(
   runs.map(async (run, i) => {
-    const dir = folder(`run${i}`);
-    const caller = show(path.join(dir, 'y.txt'), run.children);
+    const dir = folder(run.name ?? `run${i}`);
+    const began = Date.now();
+    const caller = show(path.join(dir, 'y.txt'), false);
+    caller.done.then(() => console.log('RESULT done', JSON.stringify(run), Date.now() - began));
     await caller.ready;
-    await sleep(700);
-    const seen = run.long ? fs.realpathSync.native(dir) : dir;
-    const answer = call('shellWindow', { path: seen, timeoutMs: 9000, class: run.class });
+    await sleep(run.wait ?? 700);
+    const answer = run.control ? 'none' : call('shellWindow', { path: fs.realpathSync.native(dir), class: 0, ...run, hwnd: undefined });
     const [got, waited] = await Promise.all([answer, caller.done]);
-    console.log('RESULT', JSON.stringify(run), 'caller', waited, got);
+    console.log('RESULT', JSON.stringify(run), 'caller', waited, got.replace(/"qi[^"]*",?/g, ''));
   })
 );
 execFileSync('reg', ['delete', 'HKCU\\Software\\Classes\\Directory\\shell\\open', '/f']);
