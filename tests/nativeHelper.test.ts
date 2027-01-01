@@ -109,10 +109,13 @@ describe.skipIf(!hasHelper() && !required)('Windows helper', () => {
     const file = created.createdPaths[0];
     const script = `(New-Object -ComObject Scripting.FileSystemObject).GetFile('${file}').ShortPath`;
     const short = execFileSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' });
+    // Starting PowerShell can take seconds on a busy machine. The undo itself may not.
+    const began = Date.now();
     const undone = await undoOperation({ kind: 'create', paths: [short.trim()] });
+    expect(Date.now() - began).toBeLessThan(3000);
     expect(undone).toEqual({ ok: true });
     expect(await fs.readdir(dir)).toEqual([]);
-  });
+  }, 30_000);
 
   // Replaces what is on the clipboard, so it stays off people's own machines.
   it.runIf(process.env.CI)('shares copied and cut files through the Windows clipboard', async () => {
