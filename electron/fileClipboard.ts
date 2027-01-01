@@ -18,7 +18,9 @@ interface HelperClipboard {
 }
 
 export async function readClipboardFiles(): Promise<ClipboardFiles> {
-  if (!hasHelper()) return { ...local, hasImage: local.paths.length === 0 && hasClipboardImage() };
+  if (!hasHelper()) {
+    return { ...local, hasImage: local.paths.length === 0 && (await hasClipboardImage()) };
+  }
   const found = await callHelper<HelperClipboard>('clipboardRead', {}, { timeoutMs: 5000 });
   return {
     paths: found.paths,
@@ -52,7 +54,7 @@ export async function clearClipboardFiles(token: number): Promise<void> {
 
 /** Saves a copied picture, such as a screenshot, as a new file. */
 export async function pasteClipboardImage(destDir: string): Promise<TransferResult> {
-  const png = readClipboardImage();
+  const png = await readClipboardImage();
   if (!png) return { ok: false, error: 'There is no picture on the clipboard.', createdPaths: [] };
   return saveNewFile(destDir, 'Pasted image.png', png);
 }

@@ -26,10 +26,10 @@ interface ElectronShellLike {
 }
 
 interface ElectronClipboardLike {
-  writeText: (text: string) => void;
-  readText: () => string;
-  availableFormats: () => string[];
-  readImage: () => { isEmpty: () => boolean; toPNG: () => Uint8Array };
+  writeText: (text: string) => Promise<void>;
+  readText: () => Promise<string>;
+  has: (mimeType: string) => Promise<boolean>;
+  read: () => Promise<Array<{ types: string[]; getType: (mimeType: string) => Promise<Blob | string> }>>;
 }
 
 interface ElectronMainModule {
@@ -382,7 +382,7 @@ export async function writeClipboardText(text: string): Promise<void> {
   fallbackClipboardText = text;
   const electron = getElectronMain();
   if (electron?.clipboard && typeof electron.clipboard.writeText === 'function') {
-    electron.clipboard.writeText(text);
+    await electron.clipboard.writeText(text);
   }
 }
 
@@ -397,13 +397,16 @@ export async function readClipboardText(): Promise<string> {
   return fallbackClipboardText;
 }
 
-export function hasClipboardImage(): boolean {
-  const formats = getElectronMain()?.clipboard?.availableFormats() ?? [];
-  return formats.some((format) => format.startsWith('image/'));
+export async function hasClipboardImage(): Promise<boolean> {
+  return (await getElectronMain()?.clipboard?.has('image/png')) ?? false;
 }
 
 /** The picture on the clipboard as PNG, or `null`. */
-export function readClipboardImage(): Uint8Array | null {
-  const image = getElectronMain()?.clipboard?.readImage();
-  return image && !image.isEmpty() ? image.toPNG() : null;
+export async function readClipboardImage(): Promise<Uint8Array | null> {
+  for (const item of (await getElectronMain()?.clipboard?.read()) ?? []) {
+    if (!item.types.includes('image/png')) continue;
+    const image = await item.getType('image/png');
+    if (typeof image !== 'string' && image.size > 0) return new Uint8Array(await image.arrayBuffer());
+  }
+  return null;
 }

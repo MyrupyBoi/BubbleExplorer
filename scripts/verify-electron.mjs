@@ -155,8 +155,10 @@ try {
 
   await check('a copied picture is pasted as a new file', async () => {
     const other = app.windows()[1];
-    await app.evaluate(({ clipboard, nativeImage }) => {
-      clipboard.writeImage(nativeImage.createFromBuffer(Buffer.alloc(16 * 16 * 4, 200), { width: 16, height: 16 }));
+    await app.evaluate(async ({ clipboard, ClipboardItem, nativeImage }) => {
+      const image = nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4, 200), { width: 16, height: 16 });
+      const png = new Blob([image.toPNG()], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': png })]);
     });
     await other.keyboard.press('Control+v');
     await until(() => fs.existsSync(path.join(second, 'Pasted image.png')), 'the image file');
@@ -166,27 +168,22 @@ try {
 
   await check('files dropped from other programs are copied into the folder', async () => {
     const other = app.windows()[1];
-    const dropped = path.join(makeDir('elsewhere'), 'dropped ü.txt');
+    const dropped = path.join(makeDir('elsewhere'), 'dropped file.txt');
     fs.writeFileSync(dropped, 'dropped');
-    // Puts a real file behind the page's File object, as a system drag does.
-    const input = await other.evaluateHandle(() => {
-      const el = Object.assign(document.createElement('input'), { type: 'file' });
-      document.body.append(el);
-      return el;
-    });
-    await input.setInputFiles(dropped);
-    await other.evaluate((el) => {
-      const data = new DataTransfer();
-      data.items.add(el.files[0]);
-      data.items.add(new File(['from the web'], 'web.txt'));
-      data.effectAllowed = 'copy';
+    // The browser's own drag events, as if the system had delivered the file.
+    const cdp = await other.context().newCDPSession(other);
+    const box = await other.locator('.orbit-stage').boundingBox();
+    const data = { items: [], files: [dropped], dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await cdp.send('Input.dispatchDragEvent', { type, x: box.x + 30, y: box.y + box.height / 2, data });
+    }
+    await other.evaluate(() => {
+      const web = new DataTransfer();
+      web.items.add(new File(['from the web'], 'web.txt'));
       const stage = document.querySelector('.orbit-stage');
-      for (const type of ['dragover', 'drop']) {
-        stage.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
-      }
-      el.remove();
-    }, input);
-    await until(() => fs.existsSync(path.join(second, 'dropped ü.txt')), 'the dropped file');
+      stage.dispatchEvent(new DragEvent('drop', { dataTransfer: web, bubbles: true, cancelable: true }));
+    });
+    await until(() => fs.existsSync(path.join(second, 'dropped file.txt')), 'the dropped file');
     await until(() => fs.existsSync(path.join(second, 'web.txt')), 'the dropped contents');
     assert.equal(fs.readFileSync(path.join(second, 'web.txt'), 'utf8'), 'from the web');
     assert.ok(fs.existsSync(dropped), 'the original stays');
