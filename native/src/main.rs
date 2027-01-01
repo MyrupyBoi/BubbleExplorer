@@ -27,6 +27,7 @@ mod volumes;
 
 #[cfg(windows)]
 fn main() {
+    util::expose_cloud_files();
     protocol::run();
 }
 

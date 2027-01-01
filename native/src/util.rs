@@ -1,9 +1,11 @@
 use serde_json::Value;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::core::{s, w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{GetLastError, HWND, WIN32_ERROR};
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
     SHParseDisplayName, SIGDN, SIGDN_FILESYSPATH, Common::ITEMIDLIST, ILFree,
@@ -142,6 +144,26 @@ impl Drop for Pidl {
     fn drop(&mut self) {
         unsafe { ILFree(Some(self.0)) };
     }
+}
+
+/// Windows hides from older programs that a file is only online. This asks for the truth.
+pub fn expose_cloud_files() {
+    const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
+    unsafe {
+        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else { return };
+        // Older builds of Windows 10 don't have it.
+        if let Some(set_mode) = GetProcAddress(ntdll, s!("RtlSetProcessPlaceholderCompatibilityMode")) {
+            let set_mode: unsafe extern "system" fn(i8) -> i8 = std::mem::transmute(set_mode);
+            set_mode(PHCM_EXPOSE_PLACEHOLDERS);
+        }
+    }
+}
+
+/// Expands short names like `RUNNER~1`. The shell treats the two forms as different folders.
+pub fn long_name(path: &str) -> String {
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetLongPathNameW(&wide(path), Some(&mut buffer)) } as usize;
+    if length == 0 || length > buffer.len() { path.to_string() } else { from_wide(&buffer) }
 }
 
 pub fn shell_items(paths: &[String]) -> windows::core::Result<IShellItemArray> {

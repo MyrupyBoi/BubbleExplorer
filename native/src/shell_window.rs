@@ -4,7 +4,7 @@
 //! seconds for a File Explorer window to appear for it, so that it can select the item there. This
 //! registers such a window for a moment: the caller returns at once, and we learn what to select.
 use crate::protocol::Context;
-use crate::util::{item_path, owner, pump_until, text, HiddenWindow, Outcome, Pidl};
+use crate::util::{item_path, long_name, owner, pump_until, text, HiddenWindow, Outcome, Pidl};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -72,8 +72,7 @@ impl IServiceProvider_Impl for FolderWindow_Impl {
     fn QueryService(&self, _service: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> Done {
         unsafe {
             let me: IUnknown = self.to_interface();
-            let result = me.query(iid, object);
-                result.ok()
+            me.query(iid, object).ok()
         }
     }
 }
@@ -238,7 +237,7 @@ impl PidlVariant {
 /// Stands in for a File Explorer window showing `path`. Answers `{"items": [...]}`: what the program
 /// that opened the folder wanted selected, or nothing if no program looked for the window.
 pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
-    let pidl = Pidl::parse(text(args, "path")?)?;
+    let pidl = Pidl::parse(&long_name(text(args, "path")?))?;
     let folder = unsafe {
         let size = ILGetSize(Some(pidl.as_const())) as usize;
         std::slice::from_raw_parts(pidl.as_const() as *const u8, size).to_vec()
