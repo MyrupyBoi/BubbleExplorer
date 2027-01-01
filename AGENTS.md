@@ -10,17 +10,18 @@ This document is the authoritative architectural guide for AI coding agents (Ant
 
 Do **not** break these core invariants unless the user explicitly asks to change them:
 
-1. **Always starts at `"This PC"`**: Every launch initializes `currentPath` to `THIS_PC_PATH` (`'__THIS_PC__'`), displaying all ready system drives orbiting the center `"This PC"` bubble. Do not persist the last-visited directory across restarts.
+1. **Starts at `"This PC"` unless it is given a path**: A launch without a path initializes `currentPath` to `THIS_PC_PATH` (`'__THIS_PC__'`), displaying all ready system drives orbiting the center `"This PC"` bubble. A launch with a path (`BubbleExplorer.exe "C:\folder"`, which is how Windows opens folders after the takeover) opens that folder, or the parent folder with the file focused. Do not persist the last-visited directory across restarts.
 2. **Orbital 6-o'clock Bottom Focus + Top Fade-to-Black Veil**: The active folder sits at the center; its children orbit around it. The **focused child bubble is always anchored directly below the parent at 6 o'clock** (`angleRad = Math.PI / 2`), enlarged (`scale: 1.16`), and connected to the center bubble with a glowing purple beam, while upper-hemisphere bubbles sit behind `.orbit-top-fade` (`zIndex < 28`) and fade to **fully invisible** (`opacity: 0`, non-interactive) by the time they are above the parent bubble. Scrolling **rolls bubbles along the ring** (never straight across it), and folders with fewer items than the ring holds **repeat them on both sides** so the ring looks endless (a lone item is shown once).
 3. **Obsidian & Purple Theme Palette**: Preserve the strict black/purple glassmorphic theme (`#000000`, `#050507`, `rgba(9,9,13,0.84)`, `#a855f7`, `#c084fc`, `#581c87`, `#34d399`, `#fbbf24`, `#fb7185`) with zero unthemed white borders or scrollbars.
 4. **Scroll & Keyboard-First Navigation**:
    - Mouse scroll wheel (`WheelDown` / `WheelUp`) and arrow keys rotate the ring smoothly in Orbit view (`captureWheel` is disabled in Details/Grid views so native scrolling works).
    - `Enter` dives into the focused drive/folder or opens the focused file with its default OS app.
    - `Shift+Enter` opens the target folder in the user's selected IDE (`focused` folder/drive with fallback to current containing folder, or always `current` center folder — configurable in Settings).
-5. **Customizable Keybinds**: All 43 navigation, opening, file operation, and view actions (including mouse wheel and mouse side buttons) must flow through `shared/keybinds.ts` and `src/hooks/useKeybinds.ts`. Never hardcode hotkeys inside components without checking `settings.keybinds`.
+5. **Customizable Keybinds**: All 45 navigation, opening, file operation, and view actions (including mouse wheel and mouse side buttons) must flow through `shared/keybinds.ts` and `src/hooks/useKeybinds.ts`. Never hardcode hotkeys inside components without checking `settings.keybinds`.
 6. **Strict IPC Isolation**: Renderer calls host capabilities exclusively through `src/utils/bubbleApi.ts` (wrapping `window.bubbleApi` in Electron or the Vite dev bridge in serve mode). Never expose `ipcRenderer` or Node modules to the renderer (`contextIsolation: true`, `nodeIntegration: false`).
-7. **Cross-Platform Runtime Safety (`electron/platformShell.ts`)**: Never write a top-level `import { app, shell, clipboard } from 'electron'` inside shared/service modules under `electron/`. In plain Node.js, Vitest, or Vite, `require('electron')` resolves to the binary path string instead of an API object; always go through `electron/platformShell.ts` (only `main.ts`, `preload.ts`, and `platformShell.ts`'s guarded dynamic `require('electron')` reference `'electron'`).
-8. **Unified Delegated Hover Tooltips (`TooltipProvider`)**: Attach `data-tooltip` (and optional `data-tooltip-shortcut`, `data-tooltip-detail`, `data-tooltip-placement`) or spread `tooltipProps(...)` from `src/components/Tooltip.tsx`. Do **not** use native HTML `title=` attributes, which stack unthemed browser popups on top of BubbleExplorer's obsidian-purple tooltips.
+7. **Cross-Platform Runtime Safety (`electron/platformShell.ts`)**: Never write a top-level `import { app, shell, clipboard } from 'electron'` inside shared/service modules under `electron/`. In plain Node.js, Vitest, or Vite, `require('electron')` resolves to the binary path string instead of an API object; always go through `electron/platformShell.ts` (only `main.ts`, `preload.ts`, and `platformShell.ts`'s guarded dynamic `require('electron')` reference `'electron'`). Windows features that Electron lacks go through `electron/nativeHelper.ts`, which starts the bundled `bubble-helper.exe`; every caller needs a fallback for when it is missing (`hasHelper()`).
+8. **The takeover never touches more than it must**: `fileManagerService.ts` writes only under `HKCU\Software\Classes`, is off by default, and restores the previous values exactly when turned off or uninstalled. Never override `Folder`, kill `explorer.exe`, or change the Winlogon `Shell` value. Test registry changes only on a disposable machine.
+9. **Unified Delegated Hover Tooltips (`TooltipProvider`)**: Attach `data-tooltip` (and optional `data-tooltip-shortcut`, `data-tooltip-detail`, `data-tooltip-placement`) or spread `tooltipProps(...)` from `src/components/Tooltip.tsx`. Do **not** use native HTML `title=` attributes, which stack unthemed browser popups on top of BubbleExplorer's obsidian-purple tooltips.
 
 ---
 
@@ -28,10 +29,12 @@ Do **not** break these core invariants unless the user explicitly asks to change
 
 | Layer | Technology |
 | --- | --- |
-| Desktop shell | Electron 36 (`CommonJS` compiled to `dist-electron/`) |
+| Desktop shell | Electron 45 (`CommonJS` compiled to `dist-electron/`) |
 | Renderer UI | React 19 + TypeScript 5.8 + Vite 6 + Lucide React |
+| Windows helper | Rust (`native/`, the `windows` crate) built to `native/bin/bubble-helper.exe` and shipped in `resources\` |
+| Installer | electron-builder, one-click per-user NSIS (`electron-builder.yml`, `build/installer.nsh`), unsigned |
 | Unit testing | Vitest 3 (`tests/**/*.test.ts`, Node environment) |
-| E2E testing | Python Playwright (`scripts/verify-ux.py`, self-cleaning sandbox + Vite server) |
+| E2E testing | Python Playwright (`scripts/verify-ux.py`, self-cleaning sandbox + Vite server); Playwright Electron (`scripts/verify-electron.mjs`); installed app on disposable Windows (`scripts/windows/verify-takeover.mjs`) |
 | Persistence | JSON file at `path.join(getUserDataPath(), 'settings.json')` (`%APPDATA%\BubbleExplorer\settings.json` on Windows, `~/.config/BubbleExplorer/settings.json` on Linux) |
 
 ### npm & Verification Scripts
@@ -42,6 +45,10 @@ Do **not** break these core invariants unless the user explicitly asks to change
 - `npm start` — Runs `npm run build && electron .`.
 - `npm run typecheck` — Typechecks both `tsconfig.json` and `tsconfig.electron.json`.
 - `npm test` — Runs `vitest run`.
+- `npm run build:helper` — Builds the Windows helper. Needs Rust; on Linux also the `x86_64-pc-windows-gnu` target and mingw-w64.
+- `npm run dist` — Builds everything and the Windows installer into `release/`.
+- `npm run test:electron` — Drives the real Electron app: launch paths, single instance, windows, clipboard, drops. On a headless Linux machine, run it under `xvfb-run -a`.
+- `node scripts/windows/verify-takeover.mjs <setup.exe>` — Installs, toggles, upgrades and uninstalls, and compares the registry before and after. Refuses to run outside GitHub Actions or Windows Sandbox. Never work around that check.
 - `python3 scripts/verify-ux.py` — Spawns an isolated Vite dev server with temporary `XDG_CONFIG_HOME` / `XDG_DATA_HOME`, executes the live user-journey E2E matrix at `1280x820` and `960x660` via headless Chrome/Playwright, and deletes all temp files on exit. Pass `--url http://127.0.0.1:5173` to reuse a running server or `--screenshots <dir>` to capture PNGs.
 
 > **Windows PowerShell note**: Do not use `&&` directly in PowerShell 5.1; use `;` and check `$LASTEXITCODE`. (Inside `package.json`, npm scripts run via `cmd.exe`, where `&&` works.)
@@ -60,20 +67,37 @@ BubbleExplorer/
 ├── vite.config.ts                    # Vite config + serve-only POST /__bubble_dev_api/:method bridge
 ├── vitest.config.ts                  # Vitest unit test config (tests/**/*.test.ts, Node env)
 ├── index.html                        # CSP (img-src 'self' data: blob:) + inline SVG purple-orb favicon
-├── README.md                         # Feature overview, 43-action controls table, quick start
+├── README.md                         # Feature overview, 45-action controls table, quick start
 ├── ROADMAP.md                        # 7-pillar File Explorer replacement roadmap & status
 ├── AGENTS.md                         # This handbook (shared instructions for all coding agents)
 ├── CLAUDE.md                         # Imports AGENTS.md for Claude Code
-├── .github/workflows/ci.yml          # Typecheck, unit tests and build on Windows and Linux; UX suite on Linux
+├── TAKEOVER.md                       # Status of each item needed to replace File Explorer, and manual Windows checks
+├── electron-builder.yml              # Installer configuration
+├── build/
+│   ├── installer.nsh                 # Gives folders back to File Explorer on uninstall
+│   └── restore-file-explorer.reg     # Shipped as resources\Restore File Explorer.reg, for when the app won't start
+├── native/                           # bubble-helper.exe (Rust): one JSON request per line on stdin, answers on stdout
+│   └── src/                          # protocol.rs (command list), clipboard, files, operations, shell_menu, shell_window, volumes, util
+├── .github/workflows/ci.yml          # Windows: helper, tests, Electron E2E, installer, takeover on Server 2022/2025. Linux: tests, Electron E2E, UX suite
 ├── scripts/
+│   ├── build-helper.mjs              # Builds native/ into native/bin/
+│   ├── make-icon.mjs                 # Draws build/icon.*
+│   ├── verify-electron.mjs           # E2E checks in the real Electron app
+│   ├── windows/verify-takeover.mjs   # Installer and registry checks, disposable machines only
 │   └── verify-ux.py                  # Self-cleaning Playwright E2E user-journey verifier
 ├── shared/
-│   ├── types.ts                      # THIS_PC_PATH, FsItem, ViewMode, SortField, AppSettings, KeybindAction (43), BubbleApi (34)
+│   ├── types.ts                      # THIS_PC_PATH, FsItem, ViewMode, SortField, AppSettings, KeybindAction (45), BubbleApi (50)
 │   └── keybinds.ts                   # DEFAULT_KEYBINDS, KEYBIND_ACTION_META, normalize/format/conflicts
 ├── electron/
-│   ├── main.ts                       # BrowserWindow, titleBarOverlay (h:40), 33 ipcMain.handle + fs:changed event, watcher lifecycle
-│   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 34 methods)
+│   ├── main.ts                       # BrowserWindow, titleBarOverlay (h:40), windows, single instance, launch paths, ipcMain handlers, per-window watchers
+│   ├── preload.ts                    # contextBridge exposing window.bubbleApi (all 50 methods)
 │   ├── platformShell.ts              # Guarded runtime wrapper for Electron app/shell/clipboard with Node/XDG fallbacks
+│   ├── launchArgs.ts                 # Pure parser for launch paths (quotes, C:", switches) and LaunchQueue for paths that arrive early
+│   ├── fileManagerService.ts         # Default-file-manager toggle: registry plan, backup, restore, repair, status
+│   ├── regFile.ts                    # Reads and writes .reg text and exports
+│   ├── nativeHelper.ts               # Starts bubble-helper.exe: callHelper (shared process), callIsolatedHelper (own process), HelperError
+│   ├── fileClipboard.ts              # Files and pictures on the Windows clipboard, with an in-memory fallback
+│   ├── shellService.ts               # Windows context menu, allowed shell verbs, shortcuts
 │   ├── fsService.ts                  # Drives, listDirectory, resolvePathInput, getKnownFolders, openRecycleBin, readFilePreview, getItemProperties, computeChecksum, setReadOnly, DirectoryWatcher
 │   ├── fsOperations.ts               # validateEntryName, createFolder/File, renameItem, copyItems, moveItems, duplicateItems, trashItems, deleteItemsPermanent, undoOperation
 │   ├── transferEngine.ts             # Copy/move engine: folder merge, per-file conflicts, staged writes, cross-volume moves, undo records
@@ -88,13 +112,17 @@ BubbleExplorer/
 │   ├── vite-env.d.ts                 # Declares window.bubbleApi
 │   ├── utils/
 │   │   ├── bubbleApi.ts              # Unified IPC client (window.bubbleApi in Electron, /__bubble_dev_api/:method in Vite serve)
+│   │   ├── dragAndDrop.ts            # Copy or move rule, starting drags, reading drops from this app and others
+│   │   ├── launchTargets.ts          # Folders that Windows asks this window to open
+│   │   ├── platform.ts               # isWindowsApp
 │   │   ├── orbitLayout.ts            # Pure radial geometry, 6 o'clock focus, endless repeating ring, deterministic purple tints
 │   │   └── sortAndFilter.ts          # Natural sorting, glob filtering, formatting, drag-and-drop guards, icon categories
 │   ├── hooks/
 │   │   ├── useDirectory.ts           # Boots at THIS_PC_PATH, parent focus memory, multi-select, filter, live fs:changed refresh
+│   │   ├── useDropTargets.ts         # Drop handlers and highlight, shared by the views, sidebar, breadcrumbs and tabs
 │   │   ├── useOrbitRing.ts           # Endless-ring position: rAF easing, scroll direction, rotate-to-clicked-slot
 │   │   ├── useExplorerTabs.ts        # Multi-tab state, per-tab history stacks, view mode per tab
-│   │   └── useKeybinds.ts            # Global keyboard + wheel accumulator + mouse button dispatcher (43 ordered actions)
+│   │   └── useKeybinds.ts            # Global keyboard + wheel accumulator + mouse button dispatcher (45 ordered actions)
 │   ├── components/
 │   │   ├── Tooltip.tsx               # Delegated TooltipProvider, Tooltip wrapper, tooltipProps() helper
 │   │   ├── TitleBar.tsx              # Two-row header: tabs, Back/Forward/Up/Refresh, editable address bar, breadcrumbs, filter, deep search, view switcher, sort popover, toggles
@@ -109,6 +137,7 @@ BubbleExplorer/
 │   │   ├── ContextMenu.tsx           # Viewport-clamped menu with Arrow/Home/End/Enter/Esc keyboard navigation
 │   │   ├── ActionHud.tsx             # Single-line live keybind hint bar showing IDE target folder
 │   │   ├── StatusBar.tsx             # Item/selection counts, selection bytes, clipboard pill, Undo, Properties, view/sort badge
+│   │   ├── WindowsSettings.tsx       # Settings tab for the default-file-manager toggle
 │   │   ├── KeybindRecorder.tsx       # Live capture pill for keys, wheel scroll, and mouse buttons
 │   │   ├── SettingsModal.tsx         # Tabbed settings (IDE & Behavior, Keybinds, Navigation & Feel)
 │   │   └── Toast.tsx                 # Bottom-right floating status banner clear of address bar and modals
@@ -116,12 +145,17 @@ BubbleExplorer/
 │       └── global.css                # Obsidian-purple glassmorphic design system, dark scrollbars, responsive breakpoints (1040px/880px)
 └── tests/
     ├── dataSafety.test.ts            # Data-loss regressions: merge, failed replace, undo, cross-volume moves, backups
+    ├── dragAndDrop.test.ts           # Copy or move rule, drops from other programs
+    ├── fileManagerService.test.ts    # Registry plan, backup, restore and repair against a fake registry
+    ├── launchArgs.test.ts            # Launch path parsing and the launch queue
+    ├── nativeHelper.test.ts          # The real helper; runs on Windows only
+    ├── shellService.test.ts          # Shortcuts and refused verbs
     ├── archiveService.test.ts        # ZIP compress/list/extract & Zip Slip traversal defense
     ├── fileDialogs.test.ts           # Client-side Windows filename validator edge cases
     ├── fsOperations.test.ts          # CRUD, copy/move conflicts, keepBoth, trash, undo
     ├── fsService.test.ts             # Listing, path expansion, properties, checksum, DirectoryWatcher
     ├── ideService.test.ts            # Arg template substitution, cmd.exe quoting, Antigravity IDE detection
-    ├── keybinds.test.ts              # Normalization, display formatting, zero conflicts across 43 actions
+    ├── keybinds.test.ts              # Normalization, display formatting, zero conflicts across 45 actions
     ├── orbitLayout.test.ts           # Modulo wrapping, 6 o'clock focus, endless ring, easing, top fade, tints
     ├── searchService.test.ts         # Recursive search, wildcards, hidden/foldersOnly, truncation
     ├── settingsStore.test.ts         # Schema merging, enum validation, pinned/recent sanitization
@@ -130,15 +164,15 @@ BubbleExplorer/
 
 ---
 
-## 4. IPC Contract (34 `BubbleApi` Methods: `electron/preload.ts` ↔ `electron/main.ts` ↔ `vite.config.ts`)
+## 4. IPC Contract (50 `BubbleApi` Methods: `electron/preload.ts` ↔ `electron/main.ts` ↔ `vite.config.ts`)
 
-All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). All 33 request/response handlers and 1 event channel match 1:1 across `shared/types.ts`, `electron/preload.ts`, `electron/main.ts`, `vite.config.ts` (`POST /__bubble_dev_api/:method`), and `src/utils/bubbleApi.ts`:
+All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). The 46 request/response handlers, 3 event channels and 1 local method match 1:1 across `shared/types.ts`, `electron/preload.ts`, `electron/main.ts`, `vite.config.ts` (`POST /__bubble_dev_api/:method`), and `src/utils/bubbleApi.ts`:
 
 | `window.bubbleApi` method | IPC channel | Description |
 | --- | --- | --- |
 | `listDirectory(targetPath, options)` | `fs:list` | Returns `DirectoryListing` (`THIS_PC_PATH` lists ready drives) |
-| `openFile(filePath)` | `fs:openFile` | Opens file with OS default app via `platformShell.openPath` |
-| `revealInExplorer(targetPath)` | `fs:reveal` | Opens drive root or reveals item via `platformShell.showItemInFolder` |
+| `openFile(filePath)` | `fs:openFile` | Opens file with OS default app. Folders and shortcuts to folders come back as `navigateTo`, so they open in the app |
+| `revealInExplorer(targetPath)` | `fs:reveal` | Starts `explorer.exe` directly, so it still opens File Explorer after the takeover |
 | `openInIde(ideId, targetPath)` | `ide:open` | Resolves configured/detected IDE and spawns detached process |
 | `detectIdes()` | `ide:detect` | Scans Windows paths / `PATH` for presets & custom IDEs |
 | `pickExecutable()` | `ide:pickExecutable` | Opens native file picker for IDE executable (`null` in Vite dev bridge) |
@@ -154,7 +188,7 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 | `copyItems(sourcePaths, destDir, conflictPolicy?, resolutions?)` | `fs:copy` | Copies and merges folders. `ask` returns one conflict per file; `resolutions` answers them by `destPath` |
 | `moveItems(sourcePaths, destDir, conflictPolicy?, resolutions?)` | `fs:move` | Same rules as `copyItems`, with an `EXDEV` cross-volume fallback |
 | `duplicateItems(sourcePaths)` | `fs:duplicate` | Duplicates items using `" - Copy"` collision-safe suffixes |
-| `trashItems(targetPaths)` | `fs:trash` | Sends items to Recycle Bin / XDG Trash, returns a `trash` `UndoRecord` |
+| `trashItems(targetPaths)` | `fs:trash` | Sends items to Recycle Bin / XDG Trash, returns a `trash` `UndoRecord`. Items on a drive without a Recycle Bin are left alone and listed in `notRecyclable` |
 | `deleteItemsPermanent(targetPaths)` | `fs:deletePermanent` | Permanently removes files/folders |
 | `undoOperation(record)` | `fs:undo` | Reverts an `UndoRecord`. On partial failure `remainingRecord` holds what is still undoable |
 | `compressToZip(sourcePaths, destZipPath?)` | `fs:compressZip` | Compresses items into a `.zip` archive via `node:zlib` |
@@ -170,6 +204,22 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 | `writeClipboardText(text)` | `clipboard:writeText` | Writes text via `platformShell.writeClipboardText` |
 | `watchDirectory(targetPath)` | `fs:watch` | Replaces active `DirectoryWatcher` target (debounced 250ms) |
 | `onDirectoryChanged(callback)` | `fs:changed` (event) | Subscribes to watcher events; returns unsubscribe function (no-op in Vite dev bridge) |
+| `claimLaunchTargets()` | `app:claimLaunchTargets` | The folders this window was asked to open before it was ready |
+| `onOpenTargets(callback)` | `app:openTargets` (event) | Folders that Windows asks a running window to open in tabs |
+| `openNewWindow(path?)` | `window:new` | Opens another window in the same process |
+| `onSettingsChanged(callback)` | `settings:changed` (event) | Another window saved the settings |
+| `getFileManagerStatus()` | `fileManager:status` | Reads the registry: whether the app is the default, off, or needs repair |
+| `setFileManagerEnabled(on)` | `fileManager:set` | Turns the takeover on (with backup) or off (with restore) |
+| `startDrag(paths)` | `shell:startDrag` | Hands a drag to the system, so other programs can receive the files |
+| `getPathForFile(file)` | none (preload) | The path behind a dropped `File`, or `''` |
+| `saveNewFile(parentPath, name, data)` | `fs:saveNew` | Saves dropped contents that have no path, such as a picture from a browser |
+| `readClipboardFiles()` | `clipboard:readFiles` | Files on the clipboard, copied or cut, and whether it holds a picture |
+| `writeClipboardFiles(paths, mode)` | `clipboard:writeFiles` | Copies or cuts files for any program to paste |
+| `clearClipboardFiles(token)` | `clipboard:clearFiles` | Empties the clipboard, unless it has changed since `token` |
+| `pasteClipboardImage(destDir)` | `clipboard:pasteImage` | Saves the copied picture as a PNG |
+| `showShellMenu(paths, isBackground?)` | `shell:menu` | Opens the Windows context menu. Returns a `verb` that the app must carry out |
+| `runShellVerb(paths, verb)` | `shell:verb` | Runs `properties`, `print` or `runas` |
+| `createShortcuts(targetPaths)` | `fs:createShortcuts` | Creates a shortcut next to each item |
 
 ---
 
@@ -201,7 +251,7 @@ All renderer-to-main calls go through `src/utils/bubbleApi.ts` → `window.bubbl
 ### Keybinds (`shared/keybinds.ts` & `src/hooks/useKeybinds.ts`)
 - Canonical keyboard order: `Ctrl+Alt+Shift+Meta+<Key>` (letters uppercased, space as `Space`, backtick as `` ` ``).
 - Mouse/wheel tokens: `WheelDown`, `WheelUp`, `MouseBack`, `MouseForward`, `MiddleClick`.
-- `findKeybindConflicts()` allows disjoint groups (`'folder'` vs `'file'`) to share `Enter` (`openFolder` / `openFile`) with zero conflicts across all 43 default actions.
+- `findKeybindConflicts()` allows disjoint groups (`'folder'` vs `'file'`) to share `Enter` (`openFolder` / `openFile`) with zero conflicts across all 45 default actions.
 - Wheel smoothing (`useKeybinds.ts`): accumulates `deltaY` against `snappy: 40`, `balanced: 85`, `smooth: 130`, applies `invertScroll`, `45ms` cooldown, `180ms` idle reset. Active only when `captureWheel` is `true` (Orbit view).
 
 ---

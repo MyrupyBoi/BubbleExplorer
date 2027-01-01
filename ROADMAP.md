@@ -6,7 +6,7 @@ This roadmap specifies the architecture, contracts, module ownership, design tok
 
 ## Core Invariants (Must Not Regress)
 
-1. **Starts at `"This PC"` (`THIS_PC_PATH`)** on every launch with ready drives orbiting the center bubble.
+1. **Starts at `"This PC"` (`THIS_PC_PATH`)** on every launch without a folder path, with ready drives orbiting the center bubble.
 2. **Orbital 6-o'clock focus**: Focused child sits directly below the parent bubble (`angleRad = Math.PI / 2`), scaled up, connected by a glowing purple beam, while upper-hemisphere bubbles sit behind the top fade veil (`zIndex < 28`).
 3. **Keybind-first architecture**: All keyboard, wheel, and mouse side-button shortcuts flow through `shared/keybinds.ts` and `src/hooks/useKeybinds.ts`.
 4. **Strict IPC isolation**: Renderer accesses host OS capabilities solely through `window.bubbleApi` (`BubbleApi` in `shared/types.ts`). No `nodeIntegration` in the renderer.
@@ -76,25 +76,29 @@ This roadmap specifies the architecture, contracts, module ownership, design tok
 - Changed `GridView` thumbnails to `object-fit: contain`, deduplicated pinned folders out of Quick Access `Recent`, softened `.orbit-top-fade` veil for readability, aligned `"Move to Recycle Bin"` wording, and eliminated all native `title=` attributes in favor of delegated `data-tooltip` hints.
 - Added `tests/fileDialogs.test.ts` and self-cleaning Playwright E2E runner `scripts/verify-ux.py`.
 
+### Pillar 8 — Default File Manager
+- Installer, launch paths, single instance, the default-file-manager toggle, and the Windows features behind it. [TAKEOVER.md](./TAKEOVER.md) has the items and their status.
+
 ---
 
 ## Module Ownership Table
 
 | Wave / Owner | Owned Files | Responsibilities |
 | --- | --- | --- |
-| Wave 0 (`foundation`) | `ROADMAP.md`, `electron/platformShell.ts`, `shared/types.ts`, `shared/keybinds.ts`, `electron/settingsStore.ts`, `electron/preload.ts`, `tests/keybinds.test.ts`, `tests/settingsStore.test.ts` (plus minimal compatibility edits to `src/App.tsx` `FALLBACK_SETTINGS` and `src/components/SettingsModal.tsx` `CATEGORIES`) | Branch setup, dependency verification, safe Electron/Node shell wrapper, shared contracts, 43 conflict-free keybinds, settings schema & sanitization |
+| Wave 0 (`foundation`) | `ROADMAP.md`, `electron/platformShell.ts`, `shared/types.ts`, `shared/keybinds.ts`, `electron/settingsStore.ts`, `electron/preload.ts`, `tests/keybinds.test.ts`, `tests/settingsStore.test.ts` (plus minimal compatibility edits to `src/App.tsx` `FALLBACK_SETTINGS` and `src/components/SettingsModal.tsx` `CATEGORIES`) | Branch setup, dependency verification, safe Electron/Node shell wrapper, shared contracts, 45 conflict-free keybinds, settings schema & sanitization |
 | Wave 1 (Backend FS & Shell) | `electron/fsService.ts`, `electron/fsOpsService.ts` (or ops modules), `electron/zipService.ts`, `electron/watchService.ts`, `electron/main.ts`, `tests/fs*.test.ts`, `tests/zip*.test.ts` | Drive/directory listing, path expansion, known folders, CRUD, copy/move/conflict/undo, Trash/permanent delete, recursive search, preview, properties, SHA-256, ZIP compress/extract, `fs.watch`, terminal/open-with/recycle-bin/clipboard IPC handlers |
 | Wave 1 (Vite Dev Bridge) | `vite.config.ts`, `dev/viteBubbleApiBridge.ts` (dev-only), `src/utils/browserApiFallback.ts` | Dev HTTP bridge exposing `BubbleApi` for automated live browser testing without Electron |
 | Wave 1 (Core UI Primitives & Navigation) | `src/components/Tooltip.tsx`, `src/components/TabBar.tsx`, `src/components/AddressBar.tsx`, `src/components/QuickAccessSidebar.tsx`, `src/components/StatusBar.tsx`, `src/components/ContextMenu.tsx` | Unified tooltips with live keybind badges, tabs, editable address bar, sidebar, status bar, viewport-clamped black/purple context menu |
 | Wave 1 (Views & Overlays) | `src/components/BubbleOrbit.tsx`, `src/components/DetailsView.tsx`, `src/components/GridView.tsx`, `src/components/PreviewPane.tsx`, `src/components/PropertiesModal.tsx`, `src/components/SearchOverlay.tsx`, `src/components/ConflictModal.tsx`, `src/components/ConfirmDialog.tsx`, `src/components/PromptDialog.tsx` | Orbit/Details/Grid views with sorting and multi-selection, inspector pane, properties/checksum modal, deep search, conflict & CRUD dialogs |
-| Wave 2 (Integration & Polish) | `src/hooks/useTabs.ts`, `src/hooks/useSelection.ts`, `src/hooks/useClipboard.ts`, `src/hooks/useDirectory.ts`, `src/hooks/useKeybinds.ts`, `src/App.tsx`, `src/components/SettingsModal.tsx`, `src/components/TitleBar.tsx`, `src/components/ActionHud.tsx`, `src/styles/global.css` | Wire all 43 keybinds, IPC calls, watcher events, DnD, modals, tooltips, and obsidian-purple styling across the full application |
+| Wave 2 (Integration & Polish) | `src/hooks/useTabs.ts`, `src/hooks/useSelection.ts`, `src/hooks/useClipboard.ts`, `src/hooks/useDirectory.ts`, `src/hooks/useKeybinds.ts`, `src/App.tsx`, `src/components/SettingsModal.tsx`, `src/components/TitleBar.tsx`, `src/components/ActionHud.tsx`, `src/styles/global.css` | Wire all 45 keybinds, IPC calls, watcher events, DnD, modals, tooltips, and obsidian-purple styling across the full application |
 
 ---
 
-## IPC Contract Table (`electron/preload.ts` ↔ `electron/main.ts`)
+## IPC Contract
 
-| `window.bubbleApi` method | IPC channel | Description |
-| --- | --- | --- |
+The current table is in [AGENTS.md](./AGENTS.md), section 4.
+
+--- | --- | --- |
 | `listDirectory(targetPath, options)` | `fs:list` | Returns `DirectoryListing` (`THIS_PC_PATH` lists ready drives) |
 | `openFile(filePath)` | `fs:openFile` | Opens file with OS default app via `platformShell.openPath` |
 | `revealInExplorer(targetPath)` | `fs:reveal` | Opens drive root or reveals item via `platformShell.showItemInFolder` |
