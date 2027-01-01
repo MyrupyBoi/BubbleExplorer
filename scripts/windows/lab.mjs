@@ -56,10 +56,8 @@ async function round(label, runs) {
   );
 }
 execFileSync('reg', ['add', `${shell}\\open\\command`, '/ve', '/d', command, '/f']);
-await round('openonly', [{ control: true }]);
 execFileSync('reg', ['add', shell, '/ve', '/d', 'Lab', '/f']);
 execFileSync('reg', ['add', `${shell}\\Lab\\command`, '/ve', '/d', command, '/f']);
-await round('verb', [{ control: true }, { class: 0 }, { class: 1 }, { class: 0, pending: false }, { class: 0, children: true }, { class: 1, children: true }]);
+await round('verb', [{ class: 1 }, { class: 1, pending: false }, { class: 1, children: true }, { class: 1, wait: 4000 }]);
 execFileSync('reg', ['delete', `${shell}\\open`, '/f']);
-await round('verbonly', [{ control: true }]);
 execFileSync('reg', ['delete', shell, '/f']);

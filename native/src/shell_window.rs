@@ -10,8 +10,8 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BOOL, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{implement, BSTR, IUnknown, IUnknownImpl, Interface, Ref, BOOL, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, RECT, SHANDLE_PTR, VARIANT_BOOL, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, IStream,
     ITypeInfo, CLSCTX_ALL, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO,
@@ -22,7 +22,7 @@ use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_UI1};
 use windows::Win32::UI::Controls::TBBUTTON;
 use windows::Win32::UI::Shell::{
     Common::ITEMIDLIST, IFolderView, IFolderView_Impl, ILCombine, ILFree, ILGetSize, IShellBrowser,
-    IShellBrowser_Impl, IShellItem, IShellView, IShellView_Impl, IShellWindows, SHCreateItemFromIDList,
+    IShellBrowser_Impl, IWebBrowser_Impl, IWebBrowserApp, IWebBrowserApp_Impl, IShellItem, IShellView, IShellView_Impl, IShellWindows, SHCreateItemFromIDList,
     ShellWindows, FOLDERSETTINGS, _SVGIO, SWC_EXPLORER, SVSI_SELECT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{HMENU, MSG};
@@ -35,14 +35,19 @@ struct Found {
     trace: Vec<String>,
 }
 
-#[implement(IDispatch, IServiceProvider, IShellBrowser, IShellView, IFolderView)]
+#[implement(IWebBrowserApp, IServiceProvider, IShellBrowser, IShellView, IFolderView)]
 struct FolderWindow {
     folder: Vec<u8>,
     hwnd: HWND,
+    app: HWND,
     found: Rc<RefCell<Found>>,
 }
 
 impl FolderWindow_Impl {
+    fn log(&self, what: &str) {
+        self.found.borrow_mut().trace.push(what.to_string());
+    }
+
     fn note_selection(&self, child: *const ITEMIDLIST, flags: u32) {
         let mut found = self.found.borrow_mut();
         found.trace.push(format!("select flags={flags:#x} null={}", child.is_null()));
@@ -168,6 +173,59 @@ impl IDispatch_Impl for FolderWindow_Impl {
     }
 }
 
+#[allow(non_snake_case)]
+impl IWebBrowser_Impl for FolderWindow_Impl {
+    fn GoBack(&self) -> Done { self.log("GoBack"); unsupported() }
+    fn GoForward(&self) -> Done { self.log("GoForward"); unsupported() }
+    fn GoHome(&self) -> Done { self.log("GoHome"); unsupported() }
+    fn GoSearch(&self) -> Done { self.log("GoSearch"); unsupported() }
+    fn Navigate(&self, _: &BSTR, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT) -> Done { self.log("Navigate"); unsupported() }
+    fn Refresh(&self) -> Done { self.log("Refresh"); unsupported() }
+    fn Refresh2(&self, _: *const VARIANT) -> Done { self.log("Refresh2"); unsupported() }
+    fn Stop(&self) -> Done { self.log("Stop"); unsupported() }
+    fn Application(&self) -> Done<IDispatch> { self.log("Application"); { let me: IWebBrowserApp = self.to_interface(); me.cast() } }
+    fn Parent(&self) -> Done<IDispatch> { self.log("Parent"); unsupported() }
+    fn Container(&self) -> Done<IDispatch> { self.log("Container"); unsupported() }
+    fn Document(&self) -> Done<IDispatch> { self.log("Document"); { let me: IWebBrowserApp = self.to_interface(); me.cast() } }
+    fn TopLevelContainer(&self) -> Done<VARIANT_BOOL> { self.log("TopLevelContainer"); unsupported() }
+    fn Type(&self) -> Done<BSTR> { self.log("Type"); unsupported() }
+    fn Left(&self) -> Done<i32> { self.log("Left"); unsupported() }
+    fn SetLeft(&self, _: i32) -> Done { self.log("SetLeft"); unsupported() }
+    fn Top(&self) -> Done<i32> { self.log("Top"); unsupported() }
+    fn SetTop(&self, _: i32) -> Done { self.log("SetTop"); unsupported() }
+    fn Width(&self) -> Done<i32> { self.log("Width"); unsupported() }
+    fn SetWidth(&self, _: i32) -> Done { self.log("SetWidth"); unsupported() }
+    fn Height(&self) -> Done<i32> { self.log("Height"); unsupported() }
+    fn SetHeight(&self, _: i32) -> Done { self.log("SetHeight"); unsupported() }
+    fn LocationName(&self) -> Done<BSTR> { self.log("LocationName"); unsupported() }
+    fn LocationURL(&self) -> Done<BSTR> { self.log("LocationURL"); unsupported() }
+    fn Busy(&self) -> Done<VARIANT_BOOL> { self.log("Busy"); Ok(VARIANT_BOOL(0)) }
+}
+
+#[allow(non_snake_case)]
+impl IWebBrowserApp_Impl for FolderWindow_Impl {
+    fn Quit(&self) -> Done { self.log("Quit"); unsupported() }
+    fn ClientToWindow(&self, _: *mut i32, _: *mut i32) -> Done { self.log("ClientToWindow"); unsupported() }
+    fn PutProperty(&self, _: &BSTR, _: &VARIANT) -> Done { self.log("PutProperty"); unsupported() }
+    fn GetProperty(&self, _: &BSTR) -> Done<VARIANT> { self.log("GetProperty"); unsupported() }
+    fn Name(&self) -> Done<BSTR> { self.log("Name"); unsupported() }
+    fn HWND(&self) -> Done<SHANDLE_PTR> { self.log("HWND"); Ok(SHANDLE_PTR(self.app.0 as isize)) }
+    fn FullName(&self) -> Done<BSTR> { self.log("FullName"); unsupported() }
+    fn Path(&self) -> Done<BSTR> { self.log("Path"); unsupported() }
+    fn Visible(&self) -> Done<VARIANT_BOOL> { self.log("Visible"); Ok(VARIANT_BOOL(-1)) }
+    fn SetVisible(&self, _: VARIANT_BOOL) -> Done { self.log("SetVisible"); unsupported() }
+    fn StatusBar(&self) -> Done<VARIANT_BOOL> { self.log("StatusBar"); unsupported() }
+    fn SetStatusBar(&self, _: VARIANT_BOOL) -> Done { self.log("SetStatusBar"); unsupported() }
+    fn StatusText(&self) -> Done<BSTR> { self.log("StatusText"); unsupported() }
+    fn SetStatusText(&self, _: &BSTR) -> Done { self.log("SetStatusText"); unsupported() }
+    fn ToolBar(&self) -> Done<i32> { self.log("ToolBar"); unsupported() }
+    fn SetToolBar(&self, _: i32) -> Done { self.log("SetToolBar"); unsupported() }
+    fn MenuBar(&self) -> Done<VARIANT_BOOL> { self.log("MenuBar"); unsupported() }
+    fn SetMenuBar(&self, _: VARIANT_BOOL) -> Done { self.log("SetMenuBar"); unsupported() }
+    fn FullScreen(&self) -> Done<VARIANT_BOOL> { self.log("FullScreen"); unsupported() }
+    fn SetFullScreen(&self, _: VARIANT_BOOL) -> Done { self.log("SetFullScreen"); unsupported() }
+}
+
 /// An item ID list in the form `IShellWindows` expects: a byte array inside a VARIANT.
 struct PidlVariant(VARIANT);
 
@@ -203,8 +261,10 @@ pub fn wait_for_selection(args: &Value, ctx: &Context) -> Outcome {
     let window = HiddenWindow::new(true)?;
     let app = if owner(args).is_invalid() { window.0 } else { owner(args) };
     let location = PidlVariant::new(&folder);
-    let inner: IDispatch = FolderWindow { folder, hwnd: window.0, found: found.clone() }.into();
-    let _ = app;
+    let inner: IDispatch = {
+        let app: IWebBrowserApp = FolderWindow { folder, hwnd: window.0, app, found: found.clone() }.into();
+        app.cast()?
+    };
     let object = spy(inner);
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
