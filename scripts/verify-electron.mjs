@@ -332,12 +332,17 @@ try {
         await until(() => page.getByText('no longer exists').count(), 'the message that it is gone');
         await app.close();
       } finally {
-        try {
-          diskpart(`select vdisk file="${image}"`, 'detach vdisk');
-        } catch {
-          // Already ejected.
+        // Problems here are only printed, so that they can't hide why the check failed.
+        for (const [what, tidy] of [
+          ['detach', () => diskpart(`select vdisk file="${image}"`, 'detach vdisk')],
+          ['delete', () => fs.rmSync(diskDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })],
+        ]) {
+          try {
+            tidy();
+          } catch (err) {
+            console.log(`      could not ${what} the disk image: ${err.message.replace(/\s+/g, ' ')}`);
+          }
         }
-        fs.rmSync(diskDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
       }
     });
   }

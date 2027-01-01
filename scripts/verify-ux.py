@@ -727,6 +727,44 @@ def run_suite(base_url: str, sandbox_root: Path, shots_dir: Optional[Path]) -> N
         navigate_via_address_bar(page, str(sandbox_root))
         page.locator(".details-table").wait_for(state="visible", timeout=3000)
 
+        # 15. What is typed the moment the address bar appears is kept, and the input has the focus at once
+        kept = page.evaluate(
+            """() => new Promise((resolve) => {
+              const seen = new MutationObserver(() => {
+                const input = document.querySelector('input.address-input');
+                if (!input) return;
+                seen.disconnect();
+                const focused = document.activeElement === input;
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'typed early');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                setTimeout(() => resolve({ value: input.value, focused }), 300);
+              });
+              seen.observe(document.body, { childList: true, subtree: true });
+              document.querySelector('.breadcrumb-strip').click();
+            })"""
+        )
+        assert kept == {"value": "typed early", "focused": True}, f"Early typing was lost: {kept}"
+        page.keyboard.press("Escape")
+
+        # 16. Refreshing while a slow folder opens doesn't cancel opening it
+        page.evaluate(
+            """() => {
+              const original = window.fetch;
+              window.fetch = async (url, init) => {
+                const response = await original(url, init);
+                if (String(url).endsWith('/listDirectory')) await new Promise((r) => setTimeout(r, 600));
+                return response;
+              };
+            }"""
+        )
+        page.keyboard.press("Control+l")
+        page.locator("input.address-input").fill(str(sandbox_root / "LargeFolder"))
+        page.keyboard.press("Enter")
+        page.locator("input.address-input").wait_for(state="detached", timeout=3000)
+        page.wait_for_timeout(100)
+        page.keyboard.press("F5")
+        page.locator(".breadcrumb-strip button", has_text="LargeFolder").wait_for(state="visible", timeout=3000)
+
         browser.close()
 
     assert not page_errors, f"Uncaught page errors: {page_errors}"

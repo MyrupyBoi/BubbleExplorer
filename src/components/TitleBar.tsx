@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -184,14 +184,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     }
   }, [breadcrumbs, isEditingAddress]);
 
-  // Sync draft path and auto-select on entering address edit mode.
-  useEffect(() => {
+  // Fill in the path and take the focus before the input is shown. Any later, and the first
+  // characters typed or pasted would be replaced by the current path.
+  useLayoutEffect(() => {
     if (isEditingAddress && !wasEditingRef.current) {
-      setDraftAddress(currentPath === THIS_PC_PATH ? '' : currentPath);
-      requestAnimationFrame(() => {
-        addressInputRef.current?.focus();
-        addressInputRef.current?.select();
-      });
+      const input = addressInputRef.current;
+      const address = currentPath === THIS_PC_PATH ? '' : currentPath;
+      setDraftAddress(address);
+      if (input) {
+        input.value = address;
+        input.focus();
+        input.select();
+      }
     }
     wasEditingRef.current = isEditingAddress;
   }, [isEditingAddress, currentPath, addressInputRef]);

@@ -69,6 +69,8 @@ export function useDirectory({
 
   const lastSelectedByParentRef = useRef<Map<string, string>>(new Map());
   const requestIdRef = useRef<number>(0);
+  /** The folder being opened, until it is listed. */
+  const pendingLoadRef = useRef<{ path: string; options: LoadPathOptions } | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
   const currentPathRef = useRef<string>(startPath);
   const selectedItemPathRef = useRef<string | null>(null);
@@ -106,6 +108,7 @@ export function useDirectory({
       } = options;
 
       const requestId = ++requestIdRef.current;
+      pendingLoadRef.current = { path: targetPath, options };
       setLoading(true);
       pendingFocusPathRef.current = focusPath;
 
@@ -184,6 +187,7 @@ export function useDirectory({
         return fallback;
       } finally {
         if (requestId === requestIdRef.current) {
+          pendingLoadRef.current = null;
           setLoading(false);
         }
       }
@@ -191,14 +195,26 @@ export function useDirectory({
     [foldersOnly, showHidden]
   );
 
+  /** Lists the folder again. While another one is opening, that one is listed instead of cancelled. */
+  const reload = useCallback(
+    (focusPath: string | null) => {
+      const pending = pendingLoadRef.current;
+      if (pending && pending.path !== currentPathRef.current) {
+        return loadPath(pending.path, pending.options);
+      }
+      return loadPath(currentPathRef.current, {
+        direction: 'none',
+        focusPath,
+        clearFilter: false,
+        clearSelection: false,
+      });
+    },
+    [loadPath]
+  );
+
   // Load initial path and re-fetch whenever filter visibility toggles change
   useEffect(() => {
-    void loadPath(currentPathRef.current, {
-      direction: 'none',
-      focusPath: selectedItemPathRef.current ?? initialFocusRef.current,
-      clearFilter: false,
-      clearSelection: false,
-    });
+    void reload(selectedItemPathRef.current ?? initialFocusRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldersOnly, showHidden]);
 
@@ -212,14 +228,11 @@ export function useDirectory({
       const active = currentPathRef.current;
       if (!active) return;
       if (normalizeComparePath(changedPath) !== normalizeComparePath(active)) return;
-      void loadPath(active, {
-        direction: 'none',
-        focusPath: selectedItemPathRef.current,
-        clearFilter: false,
-        clearSelection: false,
-      });
+      // The folder that is opening replaces this one anyway.
+      if (pendingLoadRef.current && pendingLoadRef.current.path !== active) return;
+      void reload(selectedItemPathRef.current);
     });
-  }, [loadPath]);
+  }, [reload]);
 
   // Keep selectedIndex within bounds when filter or item list changes
   useEffect(() => {
@@ -381,16 +394,9 @@ export function useDirectory({
   }, [listing.path, loadPath]);
 
   const refresh = useCallback(
-    (focusPathOverride?: string | null) => {
-      return loadPath(currentPathRef.current, {
-        direction: 'none',
-        focusPath:
-          focusPathOverride !== undefined ? focusPathOverride : selectedItemPathRef.current,
-        clearFilter: false,
-        clearSelection: false,
-      });
-    },
-    [loadPath]
+    (focusPathOverride?: string | null) =>
+      reload(focusPathOverride !== undefined ? focusPathOverride : selectedItemPathRef.current),
+    [reload]
   );
 
   return {
