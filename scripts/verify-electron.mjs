@@ -111,6 +111,13 @@ try {
     );
   });
 
+  await check('files that other programs add appear without a refresh', async () => {
+    const page = await app.firstWindow();
+    await sleep(300);
+    fs.writeFileSync(path.join(first, 'added later.txt'), 'x');
+    await until(() => page.getByText('added later.txt').count(), 'the new file');
+  });
+
   await check('several folders opened at once each get a tab', async () => {
     const page = await app.firstWindow();
     const before = (await tabTitles(page)).length;

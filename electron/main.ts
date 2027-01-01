@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   app,
@@ -99,6 +99,8 @@ import {
 interface ExplorerWindow {
   win: BrowserWindow;
   watcher: DirectoryWatcher;
+  /** The folder the page asked to watch last. */
+  wantedWatch?: string;
   launches: LaunchQueue;
 }
 
@@ -195,7 +197,10 @@ function announceDriveChange(): void {
       if (win.isDestroyed()) continue;
       win.webContents.send('fs:changed', THIS_PC_PATH);
       const shown = watcher.watchedPath;
-      if (shown && !existsSync(path.parse(shown).root)) win.webContents.send('fs:changed', shown);
+      if (!shown) continue;
+      fs.access(path.parse(shown).root).catch(() => {
+        if (!win.isDestroyed()) win.webContents.send('fs:changed', shown);
+      });
     }
   }, 700);
 }
@@ -660,8 +665,18 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('fs:watch', (event, targetPath: string) => {
-    windowFor(event)?.watcher.watch(targetPath, (changedPath) => {
+  ipcMain.handle('fs:watch', async (event, targetPath: string) => {
+    const entry = windowFor(event);
+    if (!entry) return;
+    entry.watcher.dispose();
+    entry.wantedWatch = targetPath;
+    // The watcher looks at the folder synchronously. A network drive that is gone would block the app.
+    const exists = await fs.access(targetPath).then(
+      () => true,
+      () => false
+    );
+    if (!exists || entry.wantedWatch !== targetPath || event.sender.isDestroyed()) return;
+    entry.watcher.watch(targetPath, (changedPath) => {
       if (!event.sender.isDestroyed()) event.sender.send('fs:changed', changedPath);
     });
   });
